@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">MJ\'s Weather Station</string>
+    <!-- The name on the logo, the crawl and what the announcer says. -->
+    <string name="station_name" translatable="false">MJ\'s</string>
+    <string name="station_subtitle" translatable="false">WEATHER STATION</string>
+    <string name="settings_title">Weather Station settings</string>
+</resources>

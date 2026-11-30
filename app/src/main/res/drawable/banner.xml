@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 320x180: a gold sun over a blue swoosh on a deep blue field, the station's emblem. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="320dp"
+    android:height="180dp"
+    android:viewportWidth="320"
+    android:viewportHeight="180">
+    <path android:fillColor="#FF0B1F5C" android:pathData="M0,0h320v180h-320z" />
+    <path android:fillColor="#FF1F4AB8" android:pathData="M0,120h320v60h-320z" />
+    <path android:fillColor="#FFFFC233" android:pathData="M160,90m-46,0a46,46 0,1 1,92 0a46,46 0,1 1,-92 0" />
+    <path android:fillColor="#FFFF8A1F" android:pathData="M160,90m-30,0a30,30 0,1 1,60 0a30,30 0,1 1,-60 0" />
+    <path android:fillColor="#FFFFFFFF" android:pathData="M84,118c40,-26 112,-26 152,0c-40,-12 -112,-12 -152,0z" />
+    <path android:fillColor="#FF7FB2FF" android:pathData="M96,132c36,-18 92,-18 128,0c-36,-8 -92,-8 -128,0z" />
+</vector>
