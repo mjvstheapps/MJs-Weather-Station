@@ -29,15 +29,15 @@ import java.util.Locale;
  * forecast, the next twelve hours, the radar), and the crawl along the bottom. It redraws about 30 times a second
  * while attached.
  */
-final class StationView extends View {
+final class StationView extends View implements Menu.Screen {
     static final float W = 1920, H = 1080;
 
     /**
      * The order of the pages: what matters now first (any alert, the conditions and what to wear), then the next
-     * hours and the radar, then the days ahead, and the almanac last.
+     * hours, the radar and the towns around, then the days ahead, and the almanac last.
      */
     private static final Page[] CYCLE = {Page.ALERT, Page.CONDITIONS, Page.WEAR, Page.HOURLY, Page.PRECIP,
-            Page.RADAR, Page.LOCAL, Page.EXTENDED, Page.PLANNER, Page.ALMANAC, Page.IDENT};
+            Page.RADAR, Page.REGION, Page.LOCAL, Page.EXTENDED, Page.PLANNER, Page.ALMANAC, Page.IDENT};
     private static final long INTRO_MS = 6000;
 
     interface PageListener {
@@ -49,6 +49,10 @@ final class StationView extends View {
     private Theme theme;
     private boolean metric;
     private boolean crt;
+    private boolean clock24;
+    private Holiday holiday;
+    private final Menu menu;
+    private final Menu.Host host;
     private final SkyCam skyCam = new SkyCam();
     private final Icons icons = new Icons();
     private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -68,8 +72,13 @@ final class StationView extends View {
 
     private Report report;
     private Radar radar;
-    /** When the report and the radar arrived, on the uptime clock, which a network time fix cannot move. */
-    private long reportIn, radarIn;
+    /** The alerts, shared with the {@link Station}, which fills them in on this thread. */
+    private Alerts alerts = new Alerts();
+    private List<Report.Town> towns = new ArrayList<>();
+    /** When the report, the radar and the towns arrived, on the uptime clock, which a network time fix cannot move. */
+    private long reportIn, radarIn, townsIn;
+    /** What the pages may show, handed to {@link Pages}. */
+    private final Pages.Show show = new Pages.Show();
     private String status = "TUNING IN...";
     private PageListener listener;
 
@@ -82,13 +91,41 @@ final class StationView extends View {
     private StaticLayout[] localFill, localStroke;
     private Report.Period[] localPeriods;
 
-    StationView(Context context, Prefs prefs, String stationName, String subtitle) {
+    /** The alert that broke in, on screen until {@link #cutUntil}, or null. */
+    private Alerts.Alert cut;
+    private long cutUntil;
+    private static final long CUT_MS = 40_000, ALERT_EACH_MS = 15_000;
+    /** The page the settings panel covered, to come back to. */
+    private int pageBefore;
+    private boolean previewed;
+
+    /** The background and the empty panel, drawn once for a theme and a size: they are the same in every frame. */
+    private Bitmap backdropBitmap;
+    private String backdropKey = "";
+    private final Paint copy = new Paint(Paint.FILTER_BITMAP_FLAG);
+
+    /** The ticker's words, fixed for one pass so that a fresh report cannot make them jump. */
+    private String crawlWords = "", crawlKey = "";
+    private float crawlFrom, crawlWidth;
+
+    /** The song on show, and when its title came up. */
+    private String song = "";
+    private long songAt = -100_000;
+
+    /** Frames in the last full second, and a running mean of the time one takes, for the settings. */
+    private int frames, framesLast;
+    private long framesFrom;
+    private float frameMs;
+
+    StationView(Context context, Prefs prefs, String stationName, String subtitle, Menu.Host host) {
         super(context);
         this.prefs = prefs;
         this.stationName = stationName;
         this.subtitle = subtitle;
         this.theme = Theme.of(prefs.theme());
         this.metric = prefs.metric();
+        this.host = host;
+        menu = new Menu(prefs, host, this);
         setKeepScreenOn(true);
         outline.setStyle(Paint.Style.STROKE);
         outline.setStrokeJoin(Paint.Join.ROUND);
@@ -124,6 +161,102 @@ final class StationView extends View {
         radarIn = SystemClock.elapsedRealtime();
     }
 
+    void setAlerts(Alerts a) {
+        alerts = a;
+    }
+
+    void setTowns(List<Report.Town> list) {
+        towns = list;
+        townsIn = SystemClock.elapsedRealtime();
+    }
+
+    /** Lets go of everything that was about the old place. */
+    void clearData() {
+        report = null;
+        radar = null;
+        towns = new ArrayList<>();
+        localFill = null;
+        cut = null;
+        status = "TUNING IN...";
+    }
+
+    Menu menu() {
+        return menu;
+    }
+
+    Page pageNow() {
+        return page;
+    }
+
+    boolean inIntro() {
+        return page == Page.INTRO;
+    }
+
+    /** Puts an alert on screen now, over whatever is on. */
+    void cutIn(Alerts.Alert a) {
+        long now = SystemClock.uptimeMillis();
+        cut = a;
+        cutUntil = now + CUT_MS;
+        page = Page.ALERT;
+        for (int i = 0; i < CYCLE.length; i++) if (CYCLE[i] == Page.ALERT) cycleIndex = i;
+        pageAt = now;
+        invalidate();
+    }
+
+    @Override
+    public void preview(Page p) {
+        if (page == Page.INTRO || cut != null || p == null || p == page) return;
+        fillShow();
+        if (!Pages.data(p, show) && p != Page.IDENT) return;
+        previewed = true;
+        page = p;
+        pageAt = SystemClock.uptimeMillis();
+        if (p == Page.IDENT && listener != null) listener.onPage(p);
+    }
+
+    /** Back to the page the panel came out over, from its start. */
+    @Override
+    public void menuClosed() {
+        if (page == Page.INTRO || cut != null) return;
+        pageAt = SystemClock.uptimeMillis();
+        if (previewed && pageBefore >= 0) {
+            cycleIndex = pageBefore;
+            page = CYCLE[cycleIndex];
+        }
+        previewed = false;
+    }
+
+    @Override
+    public String placeName() {
+        return report == null ? "" : report.place;
+    }
+
+    @Override
+    public String stats() {
+        return framesLast == 0 ? "..." : String.format(Locale.US, "%d A SECOND, %.1f MS", framesLast, frameMs);
+    }
+
+    private void fillShow() {
+        show.report = report;
+        show.radar = radar != null;
+        show.alerts = alerts;
+        show.towns = towns;
+        show.off = off;
+    }
+
+    /** The pages turned off, read again when the setting changes. */
+    private java.util.Set<Page> off = java.util.EnumSet.noneOf(Page.class);
+
+    private boolean has(Page p) {
+        fillShow();
+        return Pages.has(p, show);
+    }
+
+    private int nextIndex(int dir) {
+        fillShow();
+        return Pages.next(CYCLE, cycleIndex, dir, show);
+    }
+
     void restart() {
         startedAt = SystemClock.uptimeMillis();
         page = Page.INTRO;
@@ -133,9 +266,9 @@ final class StationView extends View {
     }
 
     /** D-pad browsing: Left/Right step pages and pause the auto-advance; Up resumes it. */
-    void nextPage() { manual = true; lastNavAt = SystemClock.uptimeMillis(); step(1); }
+    void nextPage() { cut = null; manual = true; lastNavAt = SystemClock.uptimeMillis(); step(1); }
 
-    void prevPage() { manual = true; lastNavAt = SystemClock.uptimeMillis(); step(-1); }
+    void prevPage() { cut = null; manual = true; lastNavAt = SystemClock.uptimeMillis(); step(-1); }
 
     void resumeAuto() {
         manual = false;
@@ -146,7 +279,7 @@ final class StationView extends View {
 
     private void step(int dir) {
         expire();
-        cycleIndex = Pages.next(CYCLE, cycleIndex, dir, report, radar != null);
+        cycleIndex = nextIndex(dir);
         page = CYCLE[cycleIndex];
         pageAt = SystemClock.uptimeMillis();
         if (listener != null) listener.onPage(page);
@@ -162,6 +295,8 @@ final class StationView extends View {
             localFill = null;
         }
         if (radar != null && now - radarIn > Pages.RADAR_MAX_MS) radar = null;
+        if (!towns.isEmpty() && now - townsIn > Pages.TOWNS_MAX_MS) towns = new ArrayList<>();
+        alerts.expire(now, System.currentTimeMillis());
     }
 
     @Override
@@ -174,40 +309,102 @@ final class StationView extends View {
         switch (p) {
             case INTRO: return INTRO_MS;
             case IDENT: return 3800;
-            case LOCAL: return 20000;
-            case ALERT: return 15000;
-            case RADAR: return 15000;
-            default: return 12000;
+            // Up to three alerts take turns, each for its full time whatever the pace.
+            case ALERT: return cut != null ? CUT_MS : ALERT_EACH_MS * Math.max(1, Math.min(3, alerts.local.size()));
+            case LOCAL: return paced(20000);
+            case RADAR: return paced(15000);
+            default: return paced(12000);
         }
+    }
+
+    private long paced(long ms) {
+        return (long) (ms * Prefs.PACES[prefs.pace()]);
     }
 
     @Override
     protected void onDraw(Canvas c) {
+        long began = System.nanoTime();
         long now = SystemClock.uptimeMillis();
         float t = (now - startedAt) / 1000f;
-        // Pick up a theme or units change made in settings without a restart.
+        // Pick up a change made in the settings at once.
         String tk = prefs.theme();
         if (theme == null || !theme.key.equals(tk)) theme = Theme.of(tk);
         metric = prefs.metric();
         crt = prefs.crt();
+        off = prefs.pagesOff();
+        holiday = prefs.holidays() ? Holiday.today() : null;
+        if (clock24 != prefs.clock24()) {
+            clock24 = !clock24;
+            clock.applyPattern(clock24 ? "HH:mm:ss" : "h:mm:ss a");
+            updated.applyPattern(clock24 ? "HH:mm" : "h:mm a");
+        }
         expire();
-        // Move on when the page's time is up, or at once, paused or not, when its data has gone.
-        if (page != Page.INTRO && !Pages.has(page, report, radar != null)
-                || !manual && now - pageAt > pageLength(page)) {
-            cycleIndex = Pages.next(CYCLE, cycleIndex, 1, report, radar != null);
+        boolean held = menu.isOpen();
+        if (!held && !previewed) pageBefore = cycleIndex;
+        if (cut != null && now > cutUntil) {
+            cut = null;
+            if (held && pageBefore >= 0) {
+                page = CYCLE[pageBefore];
+                cycleIndex = pageBefore;
+                pageAt = now;
+            }
+        }
+        // Move on when the page's time is up, or at once, paused or not, when its data has gone. While the settings
+        // are out the page stays, even one that was just turned off, so that the change can be seen and undone.
+        boolean over = now - pageAt > pageLength(page);
+        boolean gone = page != Page.INTRO && cut == null && !has(page);
+        if (page == Page.INTRO ? over : cut == null && (held ? gone && !stays(page) : gone || !manual && over)) {
+            cycleIndex = nextIndex(1);
             page = CYCLE[cycleIndex];
             pageAt = now;
             if (listener != null) listener.onPage(page);
         }
+        if (held && page == Page.IDENT && over) pageAt = now;
         float pageT = (now - pageAt) / 1000f;
 
         c.save();
         c.scale(getWidth() / W, getHeight() / H);
+        float out = menu.out();
+        if (out > 0) {
+            // The picture shrinks into its box beside the panel, over a plain dark set.
+            c.drawColor(0xFF07030F);
+            c.save();
+            float k = 1 + (Menu.BOX_W / W - 1) * out;
+            c.translate(Menu.BOX_L * out, Menu.BOX_T * out);
+            c.scale(k, k);
+            c.clipRect(0, 0, W, H);
+            stage(c, now, t, pageT);
+            c.restore();
+            menu.draw(c, out);
+        } else {
+            stage(c, now, t, pageT);
+        }
+        c.restore();
+        frameMs += ((System.nanoTime() - began) / 1e6f - frameMs) * 0.05f;
+        frames++;
+        if (now - framesFrom >= 1000) {
+            framesLast = framesFrom == 0 ? 0 : Math.round(frames * 1000f / (now - framesFrom));
+            frames = 0;
+            framesFrom = now;
+        }
+        postInvalidateDelayed(33);
+    }
+
+    /** Whether a page can stay up under the settings: it has data, though it may be turned off. */
+    private boolean stays(Page p) {
+        fillShow();
+        return p == Page.IDENT || p == Page.CONDITIONS || Pages.data(p, show);
+    }
+
+    /** The whole station: the frame, the page and the ticker. */
+    private void stage(Canvas c, long now, float t, float pageT) {
+        c.save();
         // A slow drift of a few pixels, so nothing sits on the same spot for hours.
         c.translate((float) Math.sin(t / 97) * 6, (float) Math.cos(t / 131) * 4);
 
-        if (page == Page.INTRO || page == Page.IDENT) backdrop(c, t);
-        else background(c);
+        boolean splash = page == Page.INTRO || page == Page.IDENT;
+        if (splash) backdrop(c, t);
+        else still(c);
         header(c, t);
         if (page == Page.INTRO) {
             intro(c, t, pageT);
@@ -215,7 +412,6 @@ final class StationView extends View {
             ident(c, t, pageT);
         } else {
             titleBar(c, title(page), pageT);
-            panel(c);
             switch (page) {
                 case CONDITIONS: conditions(c, t); break;
                 case WEAR: wear(c, pageT); break;
@@ -225,7 +421,8 @@ final class StationView extends View {
                 case HOURLY: hourly(c, t, pageT); break;
                 case PRECIP: precip(c, t, pageT); break;
                 case RADAR: radarPage(c); break;
-                case ALERT: alertPage(c, t); break;
+                case REGION: region(c, t, pageT); break;
+                case ALERT: alertPage(c, t, pageT); break;
                 case ALMANAC: almanac(c, t); break;
                 default: break;
             }
@@ -238,14 +435,47 @@ final class StationView extends View {
                 c.drawRoundRect(rect, 16, 16, fill);
                 fill.setAlpha(255);
             }
+            if (holiday != null && page != Page.ALERT) garland(c, holiday, t);
         }
         crawl(c, t);
-        if (manual) navPill(c, true);
-        else if (now - lastNavAt < 2500) navPill(c, false);
+        if (!splash) songTitle(c, now);
+        if (!menu.isOpen()) {
+            if (manual) navPill(c, true);
+            else if (now - lastNavAt < 2500) navPill(c, false);
+        }
         glitch(c, pageT);
         if (crt) drawCrt(c);
         c.restore();
-        postInvalidateDelayed(33);
+    }
+
+    /** The background with the empty panel on it, from a picture made once for each theme and size. */
+    private void still(Canvas c) {
+        int w = getWidth(), h = getHeight();
+        String key = theme.key + w + "x" + h;
+        if (backdropBitmap == null || !key.equals(backdropKey)) {
+            try {
+                Bitmap b = Bitmap.createBitmap(Math.max(1, w), Math.max(1, h), Bitmap.Config.ARGB_8888);
+                Canvas on = new Canvas(b);
+                on.scale(w / W, h / H);
+                background(on);
+                panel(on);
+                backdropBitmap = b;
+                backdropKey = key;
+            } catch (OutOfMemoryError e) {
+                // Too little memory for the picture: draw it every time, as before.
+                background(c);
+                panel(c);
+                return;
+            }
+        }
+        rect.set(0, 0, W, H);
+        c.drawBitmap(backdropBitmap, null, rect, copy);
+    }
+
+    @Override
+    protected void onDetachedFromWindow() {
+        super.onDetachedFromWindow();
+        backdropBitmap = null;
     }
 
     private String title(Page p) {
@@ -262,7 +492,8 @@ final class StationView extends View {
                 if (d == null || d.source.equals(Radar.NWS) || d.label.equals("LOCAL")) return "LOCAL RADAR";
                 return d.label.equals("WIDE") ? "WIDE-AREA RADAR" : "REGIONAL RADAR";
             }
-            case ALERT: return "WEATHER ALERT";
+            case REGION: return "AROUND THE REGION";
+            case ALERT: return cut == null ? "WEATHER ALERT" : cut.test ? "TEST: NOT A REAL ALERT" : "WEATHER BULLETIN";
             case ALMANAC: return "ALMANAC";
             default: return "";
         }
@@ -771,7 +1002,7 @@ final class StationView extends View {
     }
 
     private void crawl(Canvas c, float t) {
-        boolean alert = report != null && (!report.alerts.isEmpty() || !report.regional.isEmpty());
+        boolean alert = alerts.any();
         shade(new LinearGradient(0, 965, 0, 1060, theme.crawlTop, theme.crawlBot, Shader.TileMode.CLAMP));
         c.drawRect(-20, 965, W + 20, 1060, fill);
         fill.setShader(null);
@@ -779,16 +1010,23 @@ final class StationView extends View {
         line.setStrokeWidth(4);
         c.drawLine(-20, 965, W + 20, 965, line);
 
-        String msg = crawlText();
         text.setTypeface(bold);
         text.setTextSize(44);
         text.setColor(alert ? 0xFFFFE0E0 : 0xFFFFFFFF);
-        float width = text.measureText(msg);
-        float span = width + W;
-        float x = W - ((t * 150) % span);
+        float x = W - (t - crawlFrom) * 150;
+        // New words at the end of a pass, or at once when the alerts, the place or the units change.
+        StringBuilder key = new StringBuilder().append(metric).append(clock24).append(report == null ? status : report.place);
+        for (Alerts.Alert a : alerts.local) key.append(a.key);
+        if (x < -crawlWidth || t < crawlFrom || !key.toString().equals(crawlKey)) {
+            crawlKey = key.toString();
+            crawlWords = crawlText();
+            crawlWidth = text.measureText(crawlWords);
+            crawlFrom = t;
+            x = W;
+        }
         c.save();
         c.clipRect(380, 965, W + 20, 1060);
-        outlined(c, msg, x, 1028, 5);
+        outlined(c, crawlWords, x, 1028, 5);
         c.restore();
 
         // The label box on the left, red while an alert is out.
@@ -806,13 +1044,26 @@ final class StationView extends View {
         text.setTextAlign(Paint.Align.LEFT);
     }
 
+    /** Seconds since the station came on. */
+    private float t0() {
+        return (SystemClock.uptimeMillis() - startedAt) / 1000f;
+    }
+
+    /** "7:00 PM", or "7:00 AM MONDAY" when that is not today. */
+    private String until(Alerts.Alert a) {
+        return Station.until(a.ends, report == null ? null : report.zone, clock24).toUpperCase(Locale.US);
+    }
+
     private String crawlText() {
         StringBuilder b = new StringBuilder();
         Report r = report;
         if (r == null) return stationName + " " + subtitle + "  •  " + status;
         String city = r.place.contains(",") ? r.place.substring(0, r.place.indexOf(',')).toUpperCase(Locale.US) : "";
-        for (String a : r.alerts) b.append(a.toUpperCase(Locale.US)).append(" IN EFFECT  •  ");
-        for (String a : nearby(r)) b.append("ALERT: ").append(a).append("  •  ");
+        for (Alerts.Alert a : alerts.local) {
+            b.append(a.event.toUpperCase(Locale.US)).append(a.ends > 0 ? " UNTIL " + until(a) : " IN EFFECT").append("  •  ");
+        }
+        for (String a : nearby()) b.append("ALERT: ").append(a).append("  •  ");
+        if (holiday != null) b.append(holiday.greeting).append(" FROM ").append(stationName.toUpperCase(Locale.US)).append("  •  ");
         if (r.hasNow()) {
             b.append("CURRENTLY ").append(deg(r.tempF));
             if (!r.condition.isEmpty()) b.append(" AND ").append(r.condition.toUpperCase(Locale.US));
@@ -822,11 +1073,14 @@ final class StationView extends View {
         for (int i = 0; i < r.periods.size() && i < 3; i++) {
             Report.Period p = r.periods.get(i);
             b.append(p.name.toUpperCase(Locale.US)).append(": ").append(p.shortText.toUpperCase(Locale.US));
-            if (!Double.isNaN(p.tempF)) b.append(p.day ? ", HIGH " : ", LOW ").append(Math.round(p.tempF));
+            if (!Double.isNaN(p.tempF)) b.append(p.day ? ", HIGH " : ", LOW ").append(num(p.tempF));
             b.append("  •  ");
         }
-        if (r.alerts.isEmpty() && r.regional.isEmpty() && !r.alertsStale) {
+        long up = SystemClock.elapsedRealtime();
+        if (alerts.clear(up)) {
             b.append("NO WEATHER ALERTS IN EFFECT").append(city.isEmpty() ? "" : " FOR " + city).append("  •  ");
+        } else if (!alerts.any() && alerts.unknown(up) && t0() > 60) {
+            b.append("WEATHER ALERTS CANNOT BE CHECKED RIGHT NOW  •  ");
         }
         b.append("YOU'RE WATCHING ").append(stationName.toUpperCase(Locale.US)).append(" ").append(subtitle);
         return b.toString();
@@ -950,6 +1204,7 @@ final class StationView extends View {
         }
         rect.set(120, 330, 900, 900);
         if (r != null) {
+            skyCam.show(r.zone(), holiday != null && holiday.fireworks);
             skyCam.place(r.lat, r.lon, r.place.toUpperCase(Locale.US),
                     r.hasNow() ? deg(r.tempF) + (metric ? "C" : "F") : "");
         }
@@ -984,7 +1239,15 @@ final class StationView extends View {
         text.setColor(APRICOT);
         outlined(c, fit(r.condition.toUpperCase(Locale.US), 840), 964, 604, 6);
 
-        int uv = Uv.index(r.lat, r.lon, System.currentTimeMillis(), java.util.TimeZone.getDefault(), r.sky);
+        if (r.estimated) {
+            // No wind chill comes with the hourly forecast, so the feels-like's corner is free.
+            text.setTextSize(34);
+            text.setColor(SKY);
+            outlined(c, "FROM THE", 1460, 430, 4);
+            outlined(c, "HOURLY FORECAST", 1460, 472, 4);
+        }
+
+        int uv = Uv.index(r.lat, r.lon, System.currentTimeMillis(), r.zone(), r.sky);
         String[][] rows = {
                 {"HUMIDITY", Double.isNaN(r.humidity) ? "--" : Math.round(r.humidity) + "%"},
                 {"DEWPOINT", Double.isNaN(r.dewpointF) ? "--" : deg(r.dewpointF)},
@@ -1050,7 +1313,7 @@ final class StationView extends View {
     private void wear(Canvas c, float pageT) {
         Report r = report;
         int uv = r == null || Double.isNaN(r.lat) ? -1
-                : Uv.index(r.lat, r.lon, System.currentTimeMillis(), java.util.TimeZone.getDefault(), r.sky);
+                : Uv.index(r.lat, r.lon, System.currentTimeMillis(), r.zone(), r.sky);
         Outfit o = Outfit.of(r, uv);
         if (o == null) {
             waiting(c, W / 2, 620);
@@ -1084,7 +1347,10 @@ final class StationView extends View {
             text.setTypeface(bold);
             text.setTextSize(28);
             text.setColor(APRICOT);
-            String[] ls = wrap(String.format(Locale.US, o.later, deg(o.laterF)), 450, 2);
+            String later = String.format(Locale.US, o.later, deg(o.laterF));
+            int by = later.lastIndexOf(" BY ");
+            if (by > 0) later = later.substring(0, by + 4) + Units.hour(later.substring(by + 4), clock24);
+            String[] ls = wrap(later, 450, 2);
             for (int k = 0; k < ls.length; k++) outlined(c, ls[k], 370, 790 + k * 36, 4);
         }
 
@@ -1159,7 +1425,7 @@ final class StationView extends View {
             text.setTypeface(bold);
             text.setTextSize(24);
             text.setColor(0xFFBFD8FF);
-            outlined(c, k == 0 ? "NOW" : h.label.toUpperCase(Locale.US), cx, 852, 4);
+            outlined(c, k == 0 ? "NOW" : Units.hour(h.label, clock24), cx, 852, 4);
             text.setTypeface(heavy);
             text.setTextSize(36);
             text.setColor(col);
@@ -2284,7 +2550,7 @@ final class StationView extends View {
             text.setTypeface(bold);
             text.setTextSize(36);
             text.setColor(0xFFBFD8FF);
-            outlined(c, h.label, xs[i], 760, 4);
+            outlined(c, Units.hour(h.label, clock24), xs[i], 760, 4);
             if (i % 2 == 0) icons.draw(c, h.sky, h.day, xs[i], 840, 100, t);
         }
         text.setTextAlign(Paint.Align.LEFT);
@@ -2348,7 +2614,7 @@ final class StationView extends View {
             text.setTypeface(bold);
             text.setTextSize(34);
             text.setColor(0xFFBFD8FF);
-            outlined(c, h.label, cx, bottom + 48, 4);
+            outlined(c, Units.hour(h.label, clock24), cx, bottom + 48, 4);
             if (i % 2 == 0) icons.draw(c, h.sky, h.day, cx, 832, 72, t);
             text.setTextAlign(Paint.Align.LEFT);
         }
@@ -2361,7 +2627,7 @@ final class StationView extends View {
         } else {
             text.setColor(APRICOT);
             String word = r.hours.get(peakAt).sky == Report.Sky.SNOW ? "SNOW" : "RAIN";
-            outlined(c, "PEAK " + word + " CHANCE " + peak + "% AT " + r.hours.get(peakAt).label, W / 2, 912, 5);
+            outlined(c, "PEAK " + word + " CHANCE " + peak + "% AT " + Units.hour(r.hours.get(peakAt).label, clock24), W / 2, 912, 5);
         }
         text.setTextAlign(Paint.Align.LEFT);
     }
@@ -2521,53 +2787,288 @@ final class StationView extends View {
         c.drawText(name, cx + 30, cy - 20, text);
     }
 
-    /** Roanoke alerts from the state list that are not already among the point's own. */
-    private static List<String> nearby(Report r) {
+    /** Alerts from the state's list that name the city and are not already among the place's own. */
+    private List<String> nearby() {
         List<String> out = new ArrayList<>();
-        for (String a : r.regional) {
+        for (String a : alerts.regional) {
             boolean dup = false;
-            for (String l : r.alerts) dup |= a.startsWith(l.toUpperCase(Locale.US) + ":");
+            for (Alerts.Alert l : alerts.local) dup |= a.startsWith(l.event.toUpperCase(Locale.US) + ":");
             if (!dup) out.add(a);
         }
         return out;
     }
 
-    private void alertPage(Canvas c, float t) {
-        Report r = report;
-        if (r == null) return;
+    /**
+     * One alert at a time, worst first, up to three in turn: its name, when it ends, what is happening and what to do.
+     * With only alerts nearby, their lines instead.
+     */
+    private void alertPage(Canvas c, float t, float pageT) {
         // A slow red throb behind the text.
         float throb = 0.5f + 0.5f * (float) Math.sin(t * 3);
         rect.set(92, 302, 1828, 928);
         fill.setShader(null);
         fill.setColor(((int) (40 + throb * 40) << 24) | 0xFF0000);
         c.drawRoundRect(rect, 12, 12, fill);
-        List<String> lines = new ArrayList<>();
-        for (String a : r.alerts) lines.add(a.toUpperCase(Locale.US) + " IN EFFECT");
-        lines.addAll(nearby(r));
+        List<String> near = nearby();
+        int n = Math.min(3, alerts.local.size());
+        if (cut == null && n == 0) {
+            text.setTypeface(heavy);
+            text.setTextSize(54);
+            text.setColor(0xFFFFFFFF);
+            float y = 400;
+            for (int i = 0; i < near.size() && y < 780; i++) {
+                for (String l : wrap(near.get(i), 1600, 2)) {
+                    outlined(c, l, 150, y, 7);
+                    y += 66;
+                }
+                y += 20;
+            }
+            alertFoot(c, "NEARBY, NOT FOR YOUR EXACT SPOT  •  NATIONAL WEATHER SERVICE", "");
+            return;
+        }
+        int at = cut != null ? 0 : (int) (pageT * 1000 / ALERT_EACH_MS) % n;
+        Alerts.Alert a = cut != null ? cut : alerts.local.get(at);
         text.setTypeface(heavy);
-        text.setTextSize(58);
+        text.setTextSize(80);
         text.setColor(0xFFFFFFFF);
-        float y = 400;
-        for (int i = 0; i < lines.size() && y < 760; i++) {
-            for (String l : wrap(lines.get(i), 1600, 2)) {
-                outlined(c, l, 150, y, 7);
-                y += 70;
-            }
-            y += 16;
-        }
-        if (!r.alertHeadline.isEmpty() && y < 800) {
-            text.setTypeface(bold);
-            text.setTextSize(40);
-            text.setColor(APRICOT);
-            for (String l : wrap(r.alertHeadline.toUpperCase(Locale.US), 1600, 2)) {
-                outlined(c, l, 150, y + 20, 5);
-                y += 50;
-            }
-        }
+        outlined(c, fit(a.event.toUpperCase(Locale.US), 1620), 150, 396, 8);
         text.setTypeface(bold);
-        text.setTextSize(34);
+        text.setTextSize(46);
+        text.setColor(ZAP);
+        outlined(c, a.ends > 0 ? "UNTIL " + until(a) : "UNTIL FURTHER NOTICE", 150, 460, 5);
+        String advice = a.advice();
+        // As large as lets every word fit, for reading from the sofa; at the smallest size a long text is cut.
+        float size = 56;
+        text.setTypeface(bold);
+        for (; size > 41; size -= 5) {
+            text.setTextSize(size);
+            int n1 = wrap(a.what(), 1610, 99).length, n2 = advice.isEmpty() ? 0 : wrap(advice, 1610, 99).length;
+            if ((n1 + n2) * size * 1.17f <= 285) break;
+        }
+        float y = alertText(c, "WHAT'S HAPPENING", a.what(), 530, advice.isEmpty() ? 6 : 3, size);
+        if (!advice.isEmpty()) alertText(c, "WHAT TO DO", advice, y + 22, 3, size);
+        StringBuilder also = new StringBuilder();
+        for (Alerts.Alert o : alerts.local) {
+            if (o != a && !(cut != null && o.key.equals(cut.key))) {
+                also.append(also.length() == 0 ? "ALSO: " : ", ").append(o.event.toUpperCase(Locale.US));
+            }
+        }
+        alertFoot(c, also.length() > 0 ? also.toString() : a.test ? "THIS IS ONLY A TEST" : "FROM THE NATIONAL WEATHER SERVICE",
+                cut == null && n > 1 ? (at + 1) + " OF " + n : "");
+    }
+
+    /** A heading and up to {@code lines} lines under it, starting at y; returns the baseline after the last. */
+    private float alertText(Canvas c, String head, String body, float y, int lines, float size) {
+        text.setTypeface(heavy);
+        text.setTextSize(30);
+        text.setColor(APRICOT);
+        outlined(c, head, 150, y, 4);
+        text.setTypeface(bold);
+        text.setTextSize(size);
+        text.setColor(0xFFFFFFFF);
+        for (String l : wrap(body.replace("...", ", "), 1610, lines)) {
+            y += size * 1.17f;
+            outlined(c, l, 150, y, 5);
+        }
+        return y + 32;
+    }
+
+    private void alertFoot(Canvas c, String left, String right) {
+        text.setTypeface(bold);
+        text.setTextSize(32);
         text.setColor(0xFFBFD8FF);
-        outlined(c, "STAY TUNED FOR UPDATES FROM THE NATIONAL WEATHER SERVICE", 150, 900, 4);
+        outlined(c, fit(left, 1400), 150, 908, 4);
+        text.setTextAlign(Paint.Align.RIGHT);
+        outlined(c, right, 1770, 908, 4);
+        text.setTextAlign(Paint.Align.LEFT);
+    }
+
+    /** The towns around: a row each with its sky, its reading, its wind, and how far away it is and which way. */
+    private void region(Canvas c, float t, float pageT) {
+        float[] cols = {150, 930, 1190, 1460, 1770};
+        text.setTypeface(bold);
+        text.setTextSize(28);
+        text.setColor(APRICOT);
+        outlined(c, "TOWN", cols[0], 360, 4);
+        text.setTextAlign(Paint.Align.CENTER);
+        outlined(c, "TEMP", cols[1], 360, 4);
+        text.setTextAlign(Paint.Align.LEFT);
+        outlined(c, "SKY", cols[2] - 110, 360, 4);
+        text.setTextAlign(Paint.Align.RIGHT);
+        outlined(c, "WIND", cols[4], 360, 4);
+        float h = 540f / Math.max(5, towns.size());
+        for (int i = 0; i < towns.size(); i++) {
+            Report.Town town = towns.get(i);
+            float a = ease(clamp01((pageT - i * 0.12f) / 0.45f)), y = 374 + i * h, mid = y + h / 2, dx = (1 - a) * 120;
+            fill.setShader(null);
+            fill.setColor(i % 2 == 0 ? 0x33000000 : 0x14FFFFFF);
+            c.drawRoundRect(112, y + 3, 1808, y + h - 3, 10, 10, fill);
+            if (a <= 0) continue;
+            text.setTextAlign(Paint.Align.LEFT);
+            text.setTypeface(heavy);
+            text.setTextSize(46);
+            text.setColor(0xFFFFFFFF);
+            outlined(c, fit(town.name.toUpperCase(Locale.US), 660), cols[0] + dx, mid + 4, 6);
+            text.setTypeface(bold);
+            text.setTextSize(27);
+            text.setColor(0xFF9CC9FF);
+            outlined(c, Units.distance(town.miles, metric) + " " + town.way, cols[0] + dx, mid + 36, 4);
+            text.setTextAlign(Paint.Align.CENTER);
+            text.setTypeface(heavy);
+            text.setTextSize(58);
+            text.setColor(BAND_COLORS[Outfit.band(town.now.tempF)]);
+            outlined(c, deg(town.now.tempF), cols[1] + dx, mid + 20, 7);
+            icons.draw(c, town.now.sky, town.now.day, cols[2] - 70 + dx, mid, Math.min(84, h - 10), t);
+            text.setTextAlign(Paint.Align.LEFT);
+            text.setTypeface(bold);
+            text.setTextSize(36);
+            text.setColor(0xFFFFFFFF);
+            outlined(c, fit(town.now.condition.toUpperCase(Locale.US), 330), cols[2] + dx, mid + 13, 5);
+            text.setTextAlign(Paint.Align.RIGHT);
+            text.setColor(0xFFBFD8FF);
+            outlined(c, windText(town.now), cols[4] + dx, mid + 13, 5);
+        }
+        text.setTextAlign(Paint.Align.LEFT);
+    }
+
+    // ---- holidays and songs ----
+
+    private static final int[] BULBS = {0xFFFF3B3B, 0xFF39D353, 0xFFFFD23B, 0xFF3B9BFF, 0xFFFF5FD0};
+
+    /** A string along the top of the panel, hung with what the day calls for. */
+    private void garland(Canvas c, Holiday h, float t) {
+        int swags = 11, per = 3;
+        float l = 88, w = (1832 - l) / swags, y0 = 288, dip = 17;
+        line.setShader(null);
+        line.setColor(h == Holiday.CHRISTMAS || h == Holiday.WINTER ? 0xFF1E6B34 : 0xFFE8E0F0);
+        line.setStrokeWidth(4);
+        for (int i = 0; i < swags; i++) {
+            path.reset();
+            path.moveTo(l + i * w, y0);
+            path.quadTo(l + (i + 0.5f) * w, y0 + dip * 2, l + (i + 1) * w, y0);
+            c.drawPath(path, line);
+        }
+        for (int i = 0; i < swags * per; i++) {
+            float u = (i % per + 0.5f) / per, x = l + (i / per + u) * w, y = y0 + dip * 4 * u * (1 - u);
+            c.save();
+            c.translate(x, y);
+            c.rotate((float) Math.sin(t * 1.7 + i) * 7);
+            charm(c, h, i, t);
+            c.restore();
+        }
+    }
+
+    /** One thing hanging on the garland, from the string at (0, 0) down. */
+    private void charm(Canvas c, Holiday h, int i, float t) {
+        fill.setShader(null);
+        switch (h) {
+            case CHRISTMAS:
+            case WINTER: {
+                boolean lit = ((int) (t * 1.6f) + i) % 3 != 0;
+                int col = BULBS[i % BULBS.length];
+                if (lit) {
+                    fill.setColor(col & 0x00FFFFFF | 0x44000000);
+                    c.drawCircle(0, 15, 20, fill);
+                }
+                fill.setColor(0xFF2A2A2A);
+                c.drawRect(-4, 0, 4, 7, fill);
+                fill.setColor(lit ? col : mix(col, 0xFF101010, 0.6f));
+                c.drawOval(-8, 5, 8, 27, fill);
+                break;
+            }
+            case VALENTINE:
+                heart(0, 6, 11);
+                fill.setColor(i % 2 == 0 ? 0xFFFF3B6B : 0xFFFF9CC4);
+                c.drawPath(path, fill);
+                break;
+            case ST_PATRICK:
+                fill.setColor(0xFF2FC45A);
+                for (int k = 0; k < 3; k++) {
+                    double a = -Math.PI / 2 + k * Math.PI * 2 / 3;
+                    c.drawCircle((float) Math.cos(a) * 7, 13 + (float) Math.sin(a) * 7, 7.5f, fill);
+                }
+                c.drawRect(-1.5f, 14, 1.5f, 30, fill);
+                break;
+            case HALLOWEEN:
+                fill.setColor(0xFF3E8B2E);
+                c.drawRect(-2, 0, 2, 7, fill);
+                fill.setColor(0xFFFF8A1F);
+                c.drawOval(-14, 5, 14, 28, fill);
+                fill.setColor(0xFF2A1200);
+                c.drawCircle(-5, 14, 2.6f, fill);
+                c.drawCircle(5, 14, 2.6f, fill);
+                c.drawRect(-6, 20, 6, 23, fill);
+                break;
+            case THANKSGIVING:
+                path.reset();
+                path.moveTo(0, 0);
+                path.quadTo(14, 10, 0, 30);
+                path.quadTo(-14, 10, 0, 0);
+                fill.setColor(new int[] {0xFFE07A1F, 0xFFB23A1E, 0xFFE8B02A}[i % 3]);
+                c.drawPath(path, fill);
+                break;
+            default: {
+                // Stars: red, white and blue in July, gold and silver at New Year.
+                int[] cols = h == Holiday.JULY_4 ? new int[] {0xFFFF4040, 0xFFFFFFFF, 0xFF4C8DFF}
+                        : new int[] {0xFFFFD94A, 0xFFF4F4FF, 0xFFFFD94A};
+                path.reset();
+                for (int k = 0; k < 10; k++) {
+                    double a = -Math.PI / 2 + k * Math.PI / 5;
+                    float r = k % 2 == 0 ? 14 : 6;
+                    if (k == 0) path.moveTo((float) Math.cos(a) * r, 14 + (float) Math.sin(a) * r);
+                    else path.lineTo((float) Math.cos(a) * r, 14 + (float) Math.sin(a) * r);
+                }
+                path.close();
+                fill.setColor(cols[i % 3]);
+                c.drawPath(path, fill);
+                break;
+            }
+        }
+    }
+
+    /** Sets {@link #path} to a heart whose dip is at (x, y), r across each lobe. */
+    private void heart(float x, float y, float r) {
+        path.reset();
+        path.moveTo(x, y + r * 0.4f);
+        path.cubicTo(x - r * 0.6f, y - r * 0.7f, x - r * 1.7f, y + r * 0.2f, x, y + r * 1.9f);
+        path.cubicTo(x + r * 1.7f, y + r * 0.2f, x + r * 0.6f, y - r * 0.7f, x, y + r * 0.4f);
+        path.close();
+    }
+
+    private static final long SONG_MS = 7000;
+
+    /** The song's title under the clock's left for a few seconds when a new one starts, as a music channel would. */
+    private void songTitle(Canvas c, long now) {
+        String playing = host.song();
+        if (!playing.equals(song)) {
+            song = playing;
+            songAt = now;
+        }
+        long age = now - songAt;
+        if (song.isEmpty() || age > SONG_MS || !prefs.titles()) return;
+        float k = ease(clamp01(Math.min(age, SONG_MS - age) / 450f));
+        c.save();
+        c.clipRect(690, 100, 1390, 190);
+        c.translate((1 - k) * -720, 0);
+        text.setTypeface(bold);
+        text.setTextSize(24);
+        String name = song.toUpperCase(Locale.US);
+        text.setTypeface(heavy);
+        text.setTextSize(36);
+        float w = Math.max(200, text.measureText(name));
+        tagBar(c, 720, 108, 800 + w, 180);
+        // A note.
+        fill.setColor(ZAP);
+        c.drawOval(740, 152, 758, 166, fill);
+        c.drawRect(754, 122, 758, 160, fill);
+        c.drawRect(754, 122, 772, 129, fill);
+        text.setColor(0xFFFFFFFF);
+        c.drawText(name, 788, 168, text);
+        text.setTypeface(bold);
+        text.setTextSize(22);
+        text.setColor(SKY);
+        c.drawText("NOW PLAYING", 788, 133, text);
+        c.restore();
     }
 
     private static final String[] PHASES = {"NEW MOON", "FIRST QUARTER", "FULL MOON", "LAST QUARTER"};
@@ -2580,7 +3081,8 @@ final class StationView extends View {
         Report r = report;
         if (r == null) return;
         long now = System.currentTimeMillis();
-        java.util.TimeZone zone = java.util.TimeZone.getDefault();
+        // The sun keeps the place's own time, not the TV's.
+        java.util.TimeZone zone = r.zone();
         long[] sun = Almanac.sun(r.lat, r.lon, now, zone);
         sunPath(c, sun, Almanac.twilight(r.lat, r.lon, now, zone), now, t);
         text.setTextAlign(Paint.Align.CENTER);
@@ -2644,7 +3146,9 @@ final class StationView extends View {
     }
 
     private String clock(long ms) {
-        return updated.format(new Date(ms)).toUpperCase(Locale.US);
+        SimpleDateFormat f = new SimpleDateFormat(updated.toPattern(), Locale.US);
+        if (report != null) f.setTimeZone(report.zone());
+        return f.format(new Date(ms)).toUpperCase(Locale.US);
     }
 
     /**

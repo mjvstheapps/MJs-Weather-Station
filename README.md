@@ -3,13 +3,14 @@
 A screensaver that looks like a cable weather channel from the 1990s, with live data from the US National Weather
 Service. Pages take turns after an intro card, what matters now first:
 
-- a weather alert page, only while an alert is out for the place;
+- a weather alert page, only while an alert is out for the place: what is happening, until when, and what to do;
 - current conditions beside a "sky cam", with temperature, "feels like", humidity, dew point, wind, an estimated UV
   index, pressure with a rising/falling arrow, and visibility;
 - what to wear for the feels-like, with a figure dressed for it and the temperature every three hours (see below);
 - a 12-hour temperature chart;
 - a 12-hour chance-of-precipitation chart, with the peak call-out, when some hour ahead has a chance of 20% or more;
 - a Doppler radar loop of one to six hours, with a time-line from the oldest frame's time up to NOW;
+- the towns around the place, up to six, each with its sky, temperature, wind, distance and direction;
 - the local forecast for the next three periods, each under its icon and name, apricot for a day and blue for a night,
   with its high or low and rain chance at the right, and the high, the low, the chance of rain and the wind picked out
   in their own colours in the Weather Service's wording;
@@ -28,17 +29,25 @@ flash, Memphis-style confetti bursts out and the name slams down over a neon gri
 forecast is next and a progress bar to the first page. A smaller copy of the logo sits in the corner of every page.
 
 Pages with nothing to show are skipped: the alert page while all is quiet, the precipitation page when no hour ahead
-has a chance of rain of 20% or more (below that the Weather Service does not mention rain), and the local, extended and hourly pages until their data is in. A page whose data goes
-away is left at once, even when paused, and joins the cycle again when its data comes back. Old data is not shown:
-alerts go 30 minutes after the last good read, the radar loop after 30 minutes, the rest of the report after an
-hour. Current conditions are skipped without a reading, unless no page has data at all. On the remote, Left and
-Right step through the pages by hand and pause the auto-advance; Up resumes it. Between pages a quick VHS tracking
-tear wipes the picture, and if the weather feed goes down the station shows a 1990s colour-bar test pattern.
+has a chance of rain of 20% or more (below that the Weather Service does not mention rain), and the local, extended
+and hourly pages until their data is in. A page whose data goes away is left at once, even when paused, and joins the
+cycle again when its data comes back. Old data is not shown: alerts go 30 minutes after the last good read, the radar
+loop after 30 minutes, the towns around after 90, the rest of the report after an hour. When the nearest station has
+no fresh reading, the next nearest is tried, up to four; with none, the hourly forecast's current hour stands in and
+the page says so. On the remote, Left and Right step through the pages by hand and pause the auto-advance; Up resumes
+it. Between pages a quick VHS tracking tear wipes the picture, and if the weather feed goes down the station shows a
+1990s colour-bar test pattern.
 
 A ticker along the bottom carries the forecast and the place's alerts. It turns red with a WEATHER ALERT label while
-one is out, and otherwise says that no alerts are in effect. A jukebox of lo-fi jazz plays underneath — ten songs
-in shuffle, each lifting into a new key halfway and fading out before the next, with a short sting at each station
-ident — and an announcer reads a short summary once, when the station comes on.
+one is out. It says that no alerts are in effect only after a good read; when the alerts cannot be checked it says
+that. A jukebox of lo-fi jazz plays underneath — ten songs in shuffle, each lifting into a new key halfway and
+fading out before the next, with a short sting at each station ident — and an announcer reads a short summary when
+the station comes on, and every hour or half hour if you like. The title of a new song shows for a few seconds under
+the clock's left.
+
+On holidays the station dresses up: a garland along the panel, a greeting in the ticker, and fireworks over the sky
+cam's town after dark on New Year's Eve, New Year's Day and the Fourth of July. There are lights all December, and
+touches for Valentine's Day, St. Patrick's Day, Halloween week and Thanksgiving.
 
 Nothing on screen comes from a stored file:
 
@@ -66,7 +75,8 @@ Nothing on screen comes from a stored file:
   keys and bass, the drums, a breakdown to hats alone, a lift into a new key with more melody, and a fade. Every song
   plays once before any comes round again. It was all written for this
   app.
-- **The announcer** is the TV's own text-to-speech voice. The music goes quieter while it talks.
+- **The announcer** is the TV's own text-to-speech voice. The music goes quieter while it talks. The alert tone is
+  synthesized too.
 - **The almanac** is worked out on the TV from the place and the date, with no extra request.
 
 ### What to wear
@@ -131,17 +141,31 @@ Each day starts at 100 and loses points for each thing wrong with it, each with 
 Under each grade the meter has ticks at 50, 70 and 85, and the line beneath names what cost the most points. A key
 along the bottom of the page gives the four bands.
 
-The weather is read every 10 minutes and the radar every 5. The alerts are those for the place itself, plus any
+The weather is read every 10 minutes, the radar every 5, the towns around every 20 and the alerts every minute. The alerts are those for the place itself, plus any
 alert in the state that names its city. Against burn-in, the picture drifts a few pixels now and then.
 
 Package `com.gathin.weatherstation`. It runs on its own on any Android TV or Google TV. On the cleanyourtv
 launcher's Home it is also a module card, **Weather Station**: OK opens
 it full screen.
 
-![MJ's Weather Station on an onn 4K Pro: current conditions beside the sky cam, the city pixelated](screenshot.jpg)
+![Current conditions beside the sky cam, with December's lights on the panel](screenshot.jpg)
+
+*A preview drawn on a computer by the app's own code, with made-up weather.*
 
 The NWS covers the United States and its territories only. Anywhere else the station shows "WEATHER DATA
 TEMPORARILY UNAVAILABLE".
+
+## Weather alerts
+
+Alerts are read every minute, on their own, so a failed forecast does not hold them up. They are sorted by danger. A
+new warning breaks in: the alert page comes up at once for 40 seconds, a tone plays, and the announcer reads what is
+happening and what to do. Each alert breaks in once, not again for its updates. What breaks in, the tone, the voice and
+quiet hours are all settings, and **Try a test alert** plays a made-up one. During quiet hours only act-now warnings
+(such as tornado and flash flood) break in, unless you turn that off too.
+
+The tone is the station's own three bells, on purpose unlike the tones of real emergency broadcasts. **Do not rely on
+this app for your safety**: it needs the internet and only works while it is on screen. Keep phone alerts or a weather
+radio as well.
 
 ## Install
 
@@ -183,28 +207,34 @@ The last line starts the screensaver after 20 minutes without a key press; the n
 use the cleanyourtv launcher and your theme sets `home_idle_clock_minutes`, the launcher's own clock comes on first
 from Home. Set it to 0 to get the station instead.
 
+As a screensaver the station takes no keys: any key wakes the TV. Settings changed in the app apply to it too.
+
 To see the screensaver at once, run `adb shell am start -n com.android.systemui/.Somnambulator`.
 
 ## Settings
 
-Open the station from its card or the app row, then press OK or Menu. There are nine settings:
+Open the station from its card or the app row, then press OK or Menu. The station shrinks to one side and keeps
+running while the settings slide in beside it, so every change shows at once. Up and Down move, Left and Right change a
+value, OK does what the row says, and Back goes back. Closing returns to the page you were on.
 
-| Setting | Default | Choices |
-|---|---|---|
-| Music | on | on, off |
-| Music volume | 30 | 15, 30, 45, 60, 80 |
-| Announcer | on | on, off |
-| Units | US | US (°F, mph, in), Metric (°C, km/h, hPa) |
-| Theme | Classic Blue | Classic Blue, Midnight, Sunset, Teal |
-| CRT tube | off | off, on (a rounded bezel, scanlines and glass glare over the whole picture) |
-| Radar loop | 2 hours | 1, 2, 3 or 6 hours (frames 5, 10, 15 or 30 minutes apart) |
-| Radar range | Regional | Local (about 280 km), Regional (550 km), Wide (1,100 km); lower 48 states only |
-| Place | found automatically | OK goes back to automatic |
+![The settings panel beside the running station](settings.jpg)
+
+| Section | What is in it |
+|---|---|
+| Location | Find a town by ZIP code or name, find it automatically, and up to six saved places |
+| Sound | Music and its volume, skip a song, the announcer (off, at start, every hour, every 30 minutes), read it now, and each of the ten songs on or off |
+| Display | Theme (Classic Blue, Midnight, Sunset, Teal), old TV look, US or metric units, 12- or 24-hour clock, holiday touches, song titles |
+| Radar | Loop of 1, 2, 3 or 6 hours (frames 5, 10, 15 or 30 minutes apart); range Local (about 280 km), Regional (550 km) or Wide (1,100 km), lower 48 states only |
+| Pages | Pace (slow, normal, fast), and each page on or off. Weather alerts always show |
+| Alerts | What breaks in (none, warnings, watches too, all), the tone, reading aloud, quiet hours, whether danger breaks through them, and a test alert |
+| About | The version, when the weather, radar and alerts were last read, the drawing speed, and a reset |
+
+The Weather Service's own forecast wording stays in °F and mph with metric units.
 
 The theme recolours the background, panel and crawl. The logo, the intro, the grape title bars and the accents taken
 from the logo (apricot and sky cyan) stay the same across all four.
 The place is found from the TV's internet address, so a VPN can move it. The place, theme, units, CRT tube and radar
-can also be set over ADB:
+can also be set over ADB, which then opens the station with its settings:
 
 ```sh
 adb shell am start -n com.gathin.weatherstation/.SettingsActivity --es latlon "37.27,-79.94" --es theme teal --es units metric --es crt on
@@ -221,20 +251,22 @@ That is all. Nothing runs in the background, and there is no account, telemetry 
 requests the app makes:
 
 - **`api.weather.gov`:** the forecast, the hourly forecast, the latest observation and the last few hours of
-  observations (for the pressure trend), the active alerts for the place, and the active alerts for its state (only
+  observations (for the pressure trend), the latest observation of up to ten stations around, the active alerts for the place, and the active alerts for its state (only
   those naming the city are shown).
 - **`mesonet.agron.iastate.edu`:** the Iowa Environmental Mesonet at Iowa State University, for the radar: the time
   of the newest national composite, and one map image per frame not already read.
 - **`radar.weather.gov`:** the radar loop of the nearest NWS radar, only outside the lower 48 states or when the
   Mesonet does not answer.
-- **`ipwho.is`:** once per screensaver start, to find the place. This is skipped when you set coordinates.
+- **`ipwho.is`:** once per start, to find the place. This is skipped when you set a place.
+- **`geocoding-api.open-meteo.com`:** only when you search for a place in the settings: the ZIP code or name you typed.
 
 Each server sees the TV's internet address, as with any visit. The user agent is
-`WeatherStationScreensaver/1.0 (Android TV; cleanyourtv add-on)`. The settings stay in the app's own storage.
+`MJsWeatherStation/1.1 (Android TV; github.com/mjvstheapps/MJs-Weather-Station)`. The settings stay in the app's own storage.
 
 ## Tested on
 
-onn. Streaming Device 4K pro, Google TV 12. Tested:
+Version 1.0 on an onn. Streaming Device 4K pro, Google TV 12. (Version 1.1 has been tested on a computer only: the unit
+tests, and the whole station run against made-up weather.) Tested on the TV:
 
 - installed with `adb install`, then set as the screensaver and started;
 - every page checked against live NWS data, including the precipitation chart, the radar loop and its time-line, and

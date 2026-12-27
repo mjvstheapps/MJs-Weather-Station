@@ -31,6 +31,18 @@ final class Units {
         return s;
     }
 
+    /** An hour label, "3P", on a 24-hour clock: "15". Any other text, or a 12-hour clock, leaves it alone. */
+    static String hour(String label, boolean h24) {
+        if (!h24 || !label.matches("\\d{1,2}[AP]")) return label;
+        int h = Integer.parseInt(label.substring(0, label.length() - 1)) % 12;
+        return String.format(Locale.US, "%02d:00", label.endsWith("P") ? h + 12 : h);
+    }
+
+    /** A distance: "38 MI" or "61 KM". */
+    static String distance(double miles, boolean metric) {
+        return Math.round(metric ? miles * 1.609344 : miles) + (metric ? " KM" : " MI");
+    }
+
     static double speed(double mph, boolean metric) {
         return metric ? mph * 1.609344 : mph;
     }

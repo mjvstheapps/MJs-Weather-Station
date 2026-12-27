@@ -28,12 +28,37 @@ final class Report {
     /** An hour of the hourly forecast. */
     static final class Hour {
         String label = "";
+        /** When the hour starts and ends, epoch milliseconds, or 0 when not given. */
+        long start, end;
+        String shortText = "";
+        double windMph = Double.NaN;
+        String windDir = "";
         double tempF = Double.NaN;
         Sky sky = Sky.CLOUDY;
         boolean day = true;
         /** Chance of precipitation, 0-100, or -1 when the hour did not carry one. */
         int pop = -1;
     }
+
+    /** The latest reading of another town, for the regional page. */
+    static final class Town {
+        String name = "";
+        double miles;
+        /** Which way it lies from the place, "NE". */
+        String way = "";
+        final Report now = new Report();
+    }
+
+    /** The place's own time zone, for the sun and the moon; null means the TV's. */
+    java.util.TimeZone zone;
+    /** True when no station had a fresh reading and the numbers now come from the hourly forecast. */
+    boolean estimated;
+    /** When the reading was taken, epoch milliseconds, or 0. */
+    long observedAt;
+    /** When the forecast and the hours were read, epoch milliseconds; older parts carry over a failed read. */
+    long periodsAt, hoursAt;
+    /** True when some part could not be read, so the next read comes sooner. */
+    boolean partial;
 
     String place = "";
     String radarStation = "";
@@ -59,15 +84,12 @@ final class Report {
 
     final List<Period> periods = new ArrayList<>();
     final List<Hour> hours = new ArrayList<>();
-    final List<String> alerts = new ArrayList<>();
-    /** The first local alert's NWS headline, "Wind Advisory issued November 7 at 3:12PM EST until ...". */
-    String alertHeadline = "";
-    /** Alerts anywhere in the state, one ticker line each. */
-    final List<String> regional = new ArrayList<>();
 
     long fetchedAt;
-    /** Set once the alerts were dropped as too old: whether any are in effect is then unknown. */
-    boolean alertsStale;
+
+    java.util.TimeZone zone() {
+        return zone == null ? java.util.TimeZone.getDefault() : zone;
+    }
 
     boolean hasNow() {
         return !Double.isNaN(tempF);

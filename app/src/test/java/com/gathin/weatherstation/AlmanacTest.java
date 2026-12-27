@@ -83,11 +83,11 @@ public class AlmanacTest {
         r.condition = "Clear";
         r.windDir = "NW";
         r.windMph = 18;
-        String s = Station.script("M J's", r, 14, false);
+        String s = Station.script("M J's", r, new Alerts(), 14, false, true);
         assertEquals("Good afternoon, and welcome to M J's Weather Station. Right now in Roanoke, it's 57 degrees and "
                 + "clear, with a northwest wind at 18 miles per hour. Stay with us for your complete local forecast.", s);
-        String m = Station.script("M J's", r, 14, true);
+        String m = Station.script("M J's", r, new Alerts(), 14, true, true);
         assertEquals("Good afternoon, and welcome to M J's Weather Station. Right now in Roanoke, it's 14 degrees and "
-                + "clear, with a northwest wind at 29 kilometres per hour. Stay with us for your complete local forecast.", m);
+                + "clear, with a northwest wind at 29 kilometers per hour. Stay with us for your complete local forecast.", m);
     }
 }

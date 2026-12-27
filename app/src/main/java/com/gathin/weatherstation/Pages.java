@@ -11,35 +11,49 @@ import java.util.List;
 final class Pages {
     /** The report is dropped after six missed 10-minute refreshes: the crawl then says the data is unavailable. */
     static final long REPORT_MAX_MS = 60 * 60_000L;
-    /** Alerts are dropped sooner: one that ended may still be listed, and an hour of that is too long. */
-    static final long ALERTS_MAX_MS = 30 * 60_000L;
     /** The radar loop already covers one to six hours; it is dropped 30 minutes after it was read. */
     static final long RADAR_MAX_MS = 30 * 60_000L;
+    /** The towns around are read every 20 minutes and dropped after 90. */
+    static final long TOWNS_MAX_MS = 90 * 60_000L;
 
     private Pages() {
     }
 
-    /** Whether page p has something to show. CONDITIONS is the fallback when no page has data. */
-    static boolean has(Page p, Report r, boolean radar) {
+    /** What there is to show right now, and which pages the settings leave out. */
+    static final class Show {
+        Report report;
+        boolean radar;
+        Alerts alerts = new Alerts();
+        List<Report.Town> towns = new ArrayList<>();
+        java.util.Set<Page> off = java.util.EnumSet.noneOf(Page.class);
+    }
+
+    /** Whether page p has something to show and is not turned off. CONDITIONS is the fallback when nothing is left. */
+    static boolean has(Page p, Show s) {
         switch (p) {
             case INTRO: return true;
-            case CONDITIONS: return (r != null && r.hasNow()) || !anyData(r, radar);
-            case IDENT: return anyData(r, radar);
-            default: return data(p, r, radar);
+            // An alert cannot be turned off.
+            case ALERT: return s.alerts.any();
+            case CONDITIONS: return s.report != null && s.report.hasNow() && !s.off.contains(p) || !anyOn(s);
+            case IDENT: return !s.off.contains(p) && anyOn(s);
+            default: return !s.off.contains(p) && data(p, s);
         }
     }
 
-    /** Whether any page other than the intro and the station ident has real data. */
-    static boolean anyData(Report r, boolean radar) {
-        if (r != null && r.hasNow()) return true;
-        for (Page p : Page.values()) if (data(p, r, radar)) return true;
-        return false;
+    /** Whether any page other than the intro and the station ident has data and is on. */
+    private static boolean anyOn(Show s) {
+        for (Page p : Page.values()) if (!s.off.contains(p) && data(p, s)) return true;
+        return s.alerts.any();
     }
 
-    private static boolean data(Page p, Report r, boolean radar) {
+    /** Whether page p has data, on or off. */
+    static boolean data(Page p, Show s) {
+        Report r = s.report;
         switch (p) {
-            case RADAR: return radar;
-            case ALERT: return r != null && (!r.alerts.isEmpty() || !r.regional.isEmpty());
+            case CONDITIONS: return r != null && r.hasNow();
+            case RADAR: return s.radar;
+            case REGION: return s.towns.size() >= 2;
+            case ALERT: return s.alerts.any();
             case WEAR: return !Double.isNaN(Outfit.feels(r));
             case LOCAL: return r != null && !r.periods.isEmpty();
             case EXTENDED:
@@ -83,28 +97,18 @@ final class Pages {
      * The index in cycle of the next page with data, stepping dir (+1 or -1) from index from. Each page is tried
      * at most once; with none to show it is CONDITIONS, which then shows the waiting screen.
      */
-    static int next(Page[] cycle, int from, int dir, Report r, boolean radar) {
+    static int next(Page[] cycle, int from, int dir, Show s) {
         int n = cycle.length, i = from;
         for (int tries = 0; tries < n; tries++) {
             i = ((i + dir) % n + n) % n;
-            if (has(cycle[i], r, radar)) return i;
+            if (has(cycle[i], s)) return i;
         }
         for (int k = 0; k < n; k++) if (cycle[k] == Page.CONDITIONS) return k;
         return 0;
     }
 
-    /**
-     * The report as it may still be shown ageMs after it arrived: null once too old, and without its alerts once
-     * those are too old (alertsStale then tells the crawl not to claim there are none).
-     */
+    /** The report as it may still be shown ageMs after it arrived: null once too old. */
     static Report expire(Report r, long ageMs) {
-        if (r == null || ageMs > REPORT_MAX_MS) return null;
-        if (ageMs > ALERTS_MAX_MS && !r.alertsStale) {
-            r.alerts.clear();
-            r.regional.clear();
-            r.alertHeadline = "";
-            r.alertsStale = true;
-        }
-        return r;
+        return r == null || ageMs > REPORT_MAX_MS ? null : r;
     }
 }

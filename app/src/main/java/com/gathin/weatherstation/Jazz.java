@@ -132,7 +132,10 @@ final class Jazz {
     private volatile float volume = 0.5f;
     private volatile float duckTarget = 1f;
     private volatile String nowPlaying = "";
-    private Thread thread;
+    private volatile boolean skipPending;
+    /** The songs left out, one bit each in the order of {@link #SONGS}. */
+    private volatile int off;
+    private volatile Thread thread;
 
     /** The title of the song on the turntable, or "" while nothing plays. */
     String nowPlaying() {
@@ -141,6 +144,27 @@ final class Jazz {
 
     void setVolume(float v) {
         volume = Math.max(0f, Math.min(1f, v));
+    }
+
+    /** Fades the song out and puts on another. */
+    void skip() {
+        skipPending = true;
+    }
+
+    /** Leaves songs out of the shuffle; the one playing is skipped when it is among them. */
+    void setOff(int bits) {
+        off = bits;
+        for (int i = 0; i < SONGS.length; i++) {
+            if ((bits >> i & 1) != 0 && SONGS[i].title.equals(nowPlaying)) skip();
+        }
+    }
+
+    /** The songs in the shuffle: all of them when every one is turned off. */
+    static List<Song> allowed(int off) {
+        List<Song> out = new ArrayList<>();
+        for (int i = 0; i < SONGS.length; i++) if ((off >> i & 1) == 0) out.add(SONGS[i]);
+        if (out.isEmpty()) java.util.Collections.addAll(out, SONGS);
+        return out;
     }
 
     /** Quieter while the announcer talks. */
@@ -156,14 +180,23 @@ final class Jazz {
     synchronized void start() {
         if (running) return;
         running = true;
+        skipPending = false;
         thread = new Thread(this::play, "lofi");
         thread.start();
     }
 
     synchronized void stop() {
         running = false;
-        if (thread != null) thread.interrupt();
+        Thread old = thread;
         thread = null;
+        if (old == null) return;
+        old.interrupt();
+        try {
+            // The band's notes are shared, so a new thread must not start before this one has packed up.
+            old.join(500);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
     }
 
     // ---- the band ----
@@ -207,9 +240,9 @@ final class Jazz {
     /** Changes the record: a random song from the bag, never the one that just played. */
     private void nextSong() {
         Song last = songBar < 0 ? null : song;
-        if (bag.isEmpty()) {
-            for (Song x : SONGS) bag.add(x);
-        }
+        List<Song> allowed = allowed(off);
+        bag.retainAll(allowed);
+        if (bag.isEmpty()) bag.addAll(allowed);
         int pick;
         do {
             pick = rnd.nextInt(bag.size());
@@ -343,11 +376,24 @@ final class Jazz {
         int ca = 0, cb = 0, ei = 0;
         long n = 0;
         long barStart = RATE / 2;
-        float duck = 1f, fade = 0f, pump = 1f;
+        float duck = 1f, fade = 0f, pump = 1f, cut = 1f;
         double lp1 = 0, lp2 = 0, hiss = 0;
         try {
-            while (running) {
+            while (running && thread == Thread.currentThread()) {
                 for (int s = 0; s < out.length; s++, n++) {
+                    if (skipPending) {
+                        // A quick fade, then the next record.
+                        cut -= 1f / (RATE * 0.25f);
+                        if (cut <= 0) {
+                            skipPending = false;
+                            pending.clear();
+                            playing.clear();
+                            nextSong();
+                            barStart = n + RATE / 3;
+                        }
+                    } else if (cut < 1f) {
+                        cut = Math.min(1f, Math.max(0f, cut) + 1f / (RATE * 0.25f));
+                    }
                     if (n == barStart) barStart += writeBar(barStart);
                     if (stingPending) {
                         stingPending = false;
@@ -402,7 +448,7 @@ final class Jazz {
                     double y = lp2 + hiss * 0.012 + crackle * 0.35;
                     duck += (duckTarget - duck) * 0.0004f;
                     fade = Math.min(1f, fade + 1f / (RATE * 4));
-                    y = Math.tanh(y * 1.3 * volume * duck * fade);
+                    y = Math.tanh(y * 1.3 * volume * duck * fade * Math.max(0f, cut));
                     out[s] = (short) (y * 30000);
                 }
                 track.write(out, 0, out.length);

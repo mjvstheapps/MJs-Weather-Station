@@ -12,15 +12,18 @@ import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.time.OffsetDateTime;
 import java.time.format.TextStyle;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 
 /**
  * The National Weather Service API (api.weather.gov, no key, US only) and its radar images (radar.weather.gov,
- * public domain), plus ipwho.is for a rough location when none is set. Every call blocks: callers run them off the
+ * public domain), plus ipwho.is for a rough location when none is set and
+ * Open-Meteo to find a place by ZIP code or name. Every call blocks: callers run them off the
  * UI thread. The NWS asks for a User-Agent that names the app; nothing about the viewer goes in it.
  */
 final class Nws {
-    private static final String AGENT = "WeatherStationScreensaver/1.0 (Android TV; cleanyourtv add-on)";
+    private static final String AGENT = "MJsWeatherStation/1.1 (Android TV; github.com/mjvstheapps/MJs-Weather-Station)";
     private static final int TIMEOUT_MS = 10_000;
     private static final int MAX_BYTES = 8 << 20;
 
@@ -32,9 +35,24 @@ final class Nws {
         String place = "";
         String state = "";
         String forecast, hourly, stations, radar = "";
-        String station;
+        java.util.TimeZone zone;
+        /** Weather stations, nearest first. */
+        final List<Stop> stops = new ArrayList<>();
 
         Point(double lat, double lon) {
+            this.lat = lat;
+            this.lon = lon;
+        }
+    }
+
+    /** A weather station and where it stands. */
+    static final class Stop {
+        final String id, name;
+        final double lat, lon;
+
+        Stop(String id, String name, double lat, double lon) {
+            this.id = id;
+            this.name = name;
             this.lat = lat;
             this.lon = lon;
         }
@@ -57,6 +75,8 @@ final class Nws {
         p.hourly = props.getString("forecastHourly");
         p.stations = props.getString("observationStations");
         p.radar = props.optString("radarStation", "");
+        String zone = props.optString("timeZone", "");
+        if (!zone.isEmpty()) p.zone = java.util.TimeZone.getTimeZone(zone);
         JSONObject rel = props.optJSONObject("relativeLocation");
         JSONObject relProps = rel == null ? null : rel.optJSONObject("properties");
         if (relProps != null) {
@@ -64,85 +84,259 @@ final class Nws {
             p.place = relProps.optString("city", "") + ", " + p.state;
         }
         JSONArray st = json(p.stations).getJSONArray("features");
-        if (st.length() > 0) {
-            p.station = st.getJSONObject(0).getJSONObject("properties").getString("stationIdentifier");
+        for (int i = 0; i < st.length() && i < 80; i++) {
+            JSONObject f = st.getJSONObject(i);
+            JSONObject sp = f.getJSONObject("properties");
+            JSONObject g = f.optJSONObject("geometry");
+            JSONArray at = g == null ? null : g.optJSONArray("coordinates");
+            p.stops.add(new Stop(sp.getString("stationIdentifier"), sp.optString("name", ""),
+                    at == null ? Double.NaN : at.getDouble(1), at == null ? Double.NaN : at.getDouble(0)));
         }
         return p;
     }
 
-    /** Everything but the radar for one point. A part that fails is left empty rather than failing the rest. */
-    static Report report(Point p) throws IOException, JSONException {
+    /** How long a part of the last report may stand in for one that failed to read. */
+    private static final long CARRY_MS = 60 * 60_000L;
+    /** A reading older than this is not "now". */
+    static final long FRESH_MS = 2 * 60 * 60_000L;
+
+    /**
+     * The forecast, the hours and the reading now for one point. Each part is read on its own: one that fails is taken
+     * from {@code last} while that is under an hour old, else left empty. Fails only when nothing at all was read.
+     */
+    static Report report(Point p, Report last) throws IOException, JSONException {
+        long now = System.currentTimeMillis();
         Report r = new Report();
         r.place = p.place;
         r.radarStation = p.radar;
         r.lat = p.lat;
         r.lon = p.lon;
         r.state = p.state;
-        JSONObject fc = json(p.forecast).getJSONObject("properties");
-        readPeriods(fc.getJSONArray("periods"), r);
+        r.zone = p.zone;
+        Exception failed = null;
         try {
-            readHours(json(p.hourly).getJSONObject("properties").getJSONArray("periods"), r);
-        } catch (IOException | JSONException ignored) {
-            // The hourly page just shows nothing.
-        }
-        if (p.station != null) {
-            try {
-                readObservation(json("https://api.weather.gov/stations/" + p.station + "/observations/latest")
-                        .getJSONObject("properties"), r);
-            } catch (IOException | JSONException ignored) {
-                // Fall back to the forecast's first period below.
+            readPeriods(json(p.forecast).getJSONObject("properties").getJSONArray("periods"), r);
+            r.periodsAt = now;
+        } catch (IOException | JSONException e) {
+            failed = e;
+            r.periods.clear();
+            if (last != null && now - last.periodsAt < CARRY_MS) {
+                r.periods.addAll(last.periods);
+                r.periodsAt = last.periodsAt;
             }
-            if (!Double.isNaN(r.pressureIn)) {
-                try {
-                    readPressureTrend(json("https://api.weather.gov/stations/" + p.station
-                            + "/observations?limit=24").getJSONArray("features"), r);
-                } catch (IOException | JSONException ignored) {
-                    // No arrow shown.
-                }
-            }
-        }
-        if (Double.isNaN(r.windMph) && !r.periods.isEmpty()) {
-            r.windMph = r.periods.get(0).windMph;
-            r.windDir = r.periods.get(0).windDir;
-        }
-        if (!r.hasNow() && !r.periods.isEmpty()) {
-            Report.Period first = r.periods.get(0);
-            r.tempF = first.tempF;
-            r.condition = first.shortText;
-            r.sky = first.sky;
-            r.day = first.day;
         }
         try {
-            JSONArray feats = json(String.format(Locale.US,
-                    "https://api.weather.gov/alerts/active?point=%.4f,%.4f", p.lat, p.lon)).getJSONArray("features");
-            for (int i = 0; i < feats.length() && i < 3; i++) {
-                JSONObject a = feats.getJSONObject(i).getJSONObject("properties");
-                String event = a.optString("event", "");
-                if (!event.isEmpty() && !r.alerts.contains(event)) r.alerts.add(event);
-                if (r.alertHeadline.isEmpty()) r.alertHeadline = a.optString("headline", "");
-            }
-        } catch (IOException | JSONException ignored) {
-            // No alerts shown.
-        }
-        // Alerts that name the city ("Roanoke; City of Roanoke"), even when the point itself is just outside them.
-        String city = p.place.contains(",") ? p.place.substring(0, p.place.indexOf(',')).trim() : "";
-        if (p.state.length() == 2 && !city.isEmpty()) {
-            try {
-                JSONArray feats = json("https://api.weather.gov/alerts/active?area=" + p.state)
-                        .getJSONArray("features");
-                for (int i = 0; i < feats.length() && r.regional.size() < 6; i++) {
-                    JSONObject a = feats.getJSONObject(i).getJSONObject("properties");
-                    String areas = a.optString("areaDesc", "");
-                    if (!names(areas, city)) continue;
-                    String line = regionalLine(a.optString("event", ""), areas);
-                    if (!line.isEmpty() && !r.regional.contains(line)) r.regional.add(line);
-                }
-            } catch (IOException | JSONException ignored) {
-                // The ticker just carries the forecast.
+            readHours(json(p.hourly).getJSONObject("properties").getJSONArray("periods"), r, now);
+            r.hoursAt = now;
+        } catch (IOException | JSONException e) {
+            failed = e;
+            r.hours.clear();
+            if (last != null && now - last.hoursAt < CARRY_MS) {
+                for (Report.Hour h : last.hours) if (h.end == 0 || h.end > now) r.hours.add(h);
+                r.hoursAt = last.hoursAt;
             }
         }
-        r.fetchedAt = System.currentTimeMillis();
+        observe(p, r, now);
+        if (!r.hasNow()) estimate(r);
+        if (r.periods.isEmpty() && r.hours.isEmpty() && !r.hasNow()) {
+            throw failed == null ? new IOException("no weather for this place") : new IOException(failed);
+        }
+        r.partial = failed != null;
+        r.fetchedAt = now;
         return r;
+    }
+
+    /** The reading now, from the nearest of the first few stations that has a fresh temperature. */
+    private static void observe(Point p, Report r, long now) {
+        for (int i = 0; i < p.stops.size() && i < 4; i++) {
+            String id = p.stops.get(i).id;
+            try {
+                if (!observation(id, r, now)) continue;
+            } catch (IOException | JSONException e) {
+                continue;
+            }
+            if (Double.isNaN(r.pressureIn)) return;
+            try {
+                readPressureTrend(json("https://api.weather.gov/stations/" + id + "/observations?limit=24")
+                        .getJSONArray("features"), r);
+            } catch (IOException | JSONException ignored) {
+                // No arrow shown.
+            }
+            return;
+        }
+    }
+
+    /** Reads a station's latest observation into r; false, and r untouched, when it has no fresh temperature. */
+    private static boolean observation(String id, Report r, long now) throws IOException, JSONException {
+        JSONObject o = json("https://api.weather.gov/stations/" + id + "/observations/latest")
+                .getJSONObject("properties");
+        long at = isoMs(o.optString("timestamp", ""));
+        if (at == Long.MIN_VALUE || now - at > FRESH_MS || Double.isNaN(value(o, "temperature"))) return false;
+        readObservation(o, r);
+        r.observedAt = at;
+        return true;
+    }
+
+    /** With no reading, the hourly forecast's current hour stands in: never the day's high or the night's low. */
+    static void estimate(Report r) {
+        if (r.hours.isEmpty()) return;
+        Report.Hour h = r.hours.get(0);
+        if (Double.isNaN(h.tempF)) return;
+        r.estimated = true;
+        r.tempF = h.tempF;
+        r.condition = h.shortText;
+        r.sky = h.sky;
+        r.day = h.day;
+        r.windMph = h.windMph;
+        r.windDir = h.windDir;
+    }
+
+    /** The alerts for the place itself, worst first. Throws when they could not be read: that is not "none". */
+    static List<Alerts.Alert> alerts(Point p) throws IOException, JSONException {
+        List<Alerts.Alert> out = readAlerts(json(String.format(Locale.US,
+                "https://api.weather.gov/alerts/active?point=%.4f,%.4f", p.lat, p.lon)).getJSONArray("features"));
+        Alerts.sort(out);
+        return out;
+    }
+
+    static List<Alerts.Alert> readAlerts(JSONArray feats) throws JSONException {
+        List<Alerts.Alert> out = new ArrayList<>();
+        for (int i = 0; i < feats.length(); i++) {
+            JSONObject o = feats.getJSONObject(i).getJSONObject("properties");
+            // Tests and exercises go through the same feed as the real thing.
+            if (!"Actual".equals(o.optString("status", "Actual"))) continue;
+            if ("Cancel".equals(o.optString("messageType", ""))) continue;
+            Alerts.Alert a = new Alerts.Alert();
+            a.event = str(o, "event");
+            if (a.event.isEmpty()) continue;
+            a.severity = str(o, "severity");
+            a.urgency = str(o, "urgency");
+            a.headline = str(o, "headline");
+            a.description = str(o, "description");
+            a.instruction = str(o, "instruction");
+            long ends = isoMs(str(o, "ends"));
+            a.ends = ends == Long.MIN_VALUE ? -1 : ends;
+            JSONObject params = o.optJSONObject("parameters");
+            JSONArray vtec = params == null ? null : params.optJSONArray("VTEC");
+            a.key = alertKey(vtec == null || vtec.length() == 0 ? "" : vtec.optString(0, ""), a.event);
+            boolean twice = false;
+            for (Alerts.Alert b : out) twice |= b.key.equals(a.key);
+            if (!twice) out.add(a);
+        }
+        return out;
+    }
+
+    /** "/O.CON.KRNK.TO.W.0012.260427T..." names the event "KRNK.TO.W.0012", whatever update it is; else the event. */
+    static String alertKey(String vtec, String event) {
+        String[] f = vtec.replace("/", "").split("\\.");
+        return f.length >= 6 ? f[2] + "." + f[3] + "." + f[4] + "." + f[5] : event;
+    }
+
+    /** Alerts that name the city ("Roanoke; City of Roanoke"), even when the point itself is just outside them. */
+    static List<String> regional(Point p) throws IOException, JSONException {
+        List<String> out = new ArrayList<>();
+        String city = p.place.contains(",") ? p.place.substring(0, p.place.indexOf(',')).trim() : "";
+        if (p.state.length() != 2 || city.isEmpty()) return out;
+        JSONArray feats = json("https://api.weather.gov/alerts/active?area=" + p.state).getJSONArray("features");
+        for (int i = 0; i < feats.length() && out.size() < 6; i++) {
+            JSONObject a = feats.getJSONObject(i).getJSONObject("properties");
+            if (!"Actual".equals(a.optString("status", "Actual"))) continue;
+            String areas = a.optString("areaDesc", "");
+            if (!names(areas, city)) continue;
+            String line = regionalLine(a.optString("event", ""), areas);
+            if (!line.isEmpty() && !out.contains(line)) out.add(line);
+        }
+        return out;
+    }
+
+    // ---- the towns around ----
+
+    /** How many towns the regional page lists, how far apart they must be, and how far away they may lie, in miles. */
+    private static final int TOWNS = 6;
+    private static final double TOWN_GAP = 14, TOWN_FAR = 130;
+
+    /** Airport stations around the place, one per area, nearest first: the candidates for the regional page. */
+    static List<Stop> around(Point p) {
+        List<Stop> out = new ArrayList<>();
+        for (Stop s : p.stops) {
+            if (!s.id.matches("[KPT][A-Z]{3}") || Double.isNaN(s.lat)) continue;
+            double d = miles(p.lat, p.lon, s.lat, s.lon);
+            boolean ok = d >= TOWN_GAP && d <= TOWN_FAR;
+            for (Stop o : out) ok &= miles(o.lat, o.lon, s.lat, s.lon) >= TOWN_GAP && !town(o.name).equals(town(s.name));
+            if (ok) out.add(s);
+        }
+        return out;
+    }
+
+    /** The latest readings of up to six towns around the place. One that has no fresh reading is passed over. */
+    static List<Report.Town> towns(Point p) {
+        List<Report.Town> out = new ArrayList<>();
+        long now = System.currentTimeMillis();
+        int tries = 0;
+        for (Stop s : around(p)) {
+            if (out.size() == TOWNS || ++tries > TOWNS + 4) break;
+            Report.Town t = new Report.Town();
+            t.name = town(s.name);
+            t.miles = miles(p.lat, p.lon, s.lat, s.lon);
+            t.way = way(p.lat, p.lon, s.lat, s.lon);
+            try {
+                if (observation(s.id, t.now, now)) out.add(t);
+            } catch (IOException | JSONException ignored) {
+                // The next town takes its row.
+            }
+        }
+        return out;
+    }
+
+    /** "Lynchburg, Lynchburg Regional Airport" becomes "Lynchburg". */
+    static String town(String station) {
+        String s = station.split("[,/]")[0].trim();
+        s = s.replaceAll("(?i)\\s+(Regional|Municipal|International|County|Executive)?\\s*(Airport|Arpt|Airfield)$", "").trim();
+        return s.isEmpty() ? station : s;
+    }
+
+    static double miles(double lat1, double lon1, double lat2, double lon2) {
+        double a = Math.toRadians(lat1), b = Math.toRadians(lat2), d = Math.toRadians(lon2 - lon1);
+        double h = Math.pow(Math.sin((b - a) / 2), 2) + Math.cos(a) * Math.cos(b) * Math.pow(Math.sin(d / 2), 2);
+        return 2 * 3958.8 * Math.asin(Math.min(1, Math.sqrt(h)));
+    }
+
+    /** One of eight directions from the first place to the second. */
+    static String way(double lat1, double lon1, double lat2, double lon2) {
+        double dx = (lon2 - lon1) * Math.cos(Math.toRadians((lat1 + lat2) / 2)), dy = lat2 - lat1;
+        String[] names = {"N", "NE", "E", "SE", "S", "SW", "W", "NW"};
+        double deg = (Math.toDegrees(Math.atan2(dx, dy)) + 360) % 360;
+        return names[(int) Math.round(deg / 45) % 8];
+    }
+
+    // ---- finding a place ----
+
+    /**
+     * Places in the United States by ZIP code or name ("24011", "Salem", "Salem, OR"), best match first, from
+     * Open-Meteo's place search. The territories, which it lists as countries, are tried when the states have none.
+     */
+    static List<Place> search(String query) throws IOException, JSONException {
+        String url = "https://geocoding-api.open-meteo.com/v1/search?language=en&format=json&name="
+                + java.net.URLEncoder.encode(query.trim(), "UTF-8");
+        List<Place> out = readPlaces(new JSONObject(text(url + "&count=8&countryCode=US", false)));
+        return out.isEmpty() ? readPlaces(new JSONObject(text(url + "&count=50", false))) : out;
+    }
+
+    static List<Place> readPlaces(JSONObject reply) throws JSONException {
+        List<Place> out = new ArrayList<>();
+        JSONArray a = reply.optJSONArray("results");
+        for (int i = 0; a != null && i < a.length() && out.size() < 8; i++) {
+            JSONObject o = a.getJSONObject(i);
+            String country = o.optString("country_code", "");
+            if (!country.matches("US|PR|GU|VI|AS|MP")) continue;
+            String state = country.equals("US") ? Place.stateCode(o.optString("admin1", "")) : country;
+            Place p = new Place(o.optString("name", "") + (state.isEmpty() ? "" : ", " + state),
+                    o.getDouble("latitude"), o.getDouble("longitude"));
+            boolean twice = false;
+            for (Place b : out) twice |= b.same(p);
+            if (!twice) out.add(p);
+        }
+        return out;
     }
 
     /** The radar loop for a station, an animated GIF, or null when there is no station. */
@@ -172,10 +366,17 @@ final class Nws {
         }
     }
 
-    static void readHours(JSONArray arr, Report r) throws JSONException {
-        for (int i = 0; i < arr.length() && i < 12; i++) {
+    static void readHours(JSONArray arr, Report r, long now) throws JSONException {
+        // The forecast is not reissued every hour, so its first hours may be over: start at the one that is on now.
+        for (int i = 0; i < arr.length() && r.hours.size() < 12; i++) {
             JSONObject o = arr.getJSONObject(i);
             Report.Hour h = new Report.Hour();
+            h.start = Math.max(0, isoMs(o.optString("startTime", "")));
+            h.end = Math.max(0, isoMs(o.optString("endTime", "")));
+            if (h.end > 0 && h.end <= now) continue;
+            h.shortText = o.optString("shortForecast", "");
+            h.windMph = lastNumber(o.optString("windSpeed", ""));
+            h.windDir = o.optString("windDirection", "");
             h.tempF = o.isNull("temperature") ? Double.NaN : toF(o.getDouble("temperature"), o.optString("temperatureUnit", "F"));
             h.sky = sky(o.optString("icon", ""), o.optString("shortForecast", ""));
             h.day = o.optBoolean("isDaytime", true);
@@ -383,6 +584,11 @@ final class Nws {
         } catch (RuntimeException e) {
             return "";
         }
+    }
+
+    /** A text field, "" when missing or null (optString would answer "null"). */
+    private static String str(JSONObject o, String key) {
+        return o.isNull(key) ? "" : o.optString(key, "");
     }
 
     private static double value(JSONObject o, String key) {

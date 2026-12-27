@@ -4,8 +4,9 @@
     <uses-feature android:name="android.software.leanback" android:required="false" />
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
 
-    <!-- The National Weather Service (api.weather.gov, radar.weather.gov) and, only when no place is set,
-         ipwho.is for the TV's rough location. Fetched while the screensaver or the station is on screen. -->
+    <!-- The National Weather Service (api.weather.gov, radar.weather.gov), the Iowa Environmental Mesonet for the
+         radar, ipwho.is for the TV's rough location when no place is set, and Open-Meteo to look a place up.
+         All of it only while the screensaver or the station is on screen. -->
     <uses-permission android:name="android.permission.INTERNET" />
 
     <application
@@ -32,6 +33,7 @@
         <activity
             android:name=".StationActivity"
             android:exported="true"
+            android:launchMode="singleTop"
             android:screenOrientation="landscape"
             android:theme="@android:style/Theme.DeviceDefault.NoActionBar.Fullscreen">
             <intent-filter>
@@ -45,11 +47,12 @@
             <meta-data android:name="com.gathin.tvhome.card" android:resource="@xml/module_card" />
         </activity>
 
-        <!-- Opened from the TV's screensaver settings (xml/dream.xml), which needs it exported. -->
+        <!-- Opened from the TV's screensaver settings (xml/dream.xml), which needs it exported. It shows nothing itself:
+             it opens the station with its settings panel out. -->
         <activity
             android:name=".SettingsActivity"
             android:exported="true"
             android:label="@string/settings_title"
-            android:theme="@android:style/Theme.DeviceDefault.NoActionBar" />
+            android:theme="@android:style/Theme.NoDisplay" />
     </application>
 </manifest>

@@ -11,7 +11,7 @@ import org.junit.Test;
 /** Pages without data stay out of the cycle, and come back when their data arrives. */
 public class PagesTest {
     private static final Page[] CYCLE = {Page.CONDITIONS, Page.ALERT, Page.LOCAL, Page.EXTENDED, Page.PLANNER,
-            Page.HOURLY, Page.PRECIP, Page.ALMANAC, Page.RADAR, Page.IDENT, Page.WEAR};
+            Page.HOURLY, Page.PRECIP, Page.ALMANAC, Page.RADAR, Page.IDENT, Page.WEAR, Page.REGION};
 
     private static Report.Period period(boolean day) {
         Report.Period p = new Report.Period();
@@ -35,55 +35,103 @@ public class PagesTest {
         r.periods.add(period(true));
         r.hours.add(hour(10));
         r.hours.add(hour(20));
-        r.alerts.add("Wind Advisory");
         return r;
+    }
+
+    private static Alerts.Alert alert(String event) {
+        Alerts.Alert a = new Alerts.Alert();
+        a.event = a.key = event;
+        return a;
+    }
+
+    /** A report, with or without a radar loop, and nothing else. */
+    private static Pages.Show show(Report r, boolean radar) {
+        Pages.Show s = new Pages.Show();
+        s.report = r;
+        s.radar = radar;
+        return s;
+    }
+
+    private static Pages.Show everything() {
+        Pages.Show s = show(full(), true);
+        s.alerts.local.add(alert("Wind Advisory"));
+        s.towns.add(new Report.Town());
+        s.towns.add(new Report.Town());
+        return s;
     }
 
     @Test
     public void withNothingOnlyConditionsShows() {
-        for (Page p : CYCLE) assertEquals(p.name(), p == Page.CONDITIONS, Pages.has(p, null, false));
-        assertEquals(0, Pages.next(CYCLE, 0, 1, null, false));
-        assertEquals(0, Pages.next(CYCLE, 4, -1, null, false));
+        for (Page p : CYCLE) assertEquals(p.name(), p == Page.CONDITIONS, Pages.has(p, show(null, false)));
+        assertEquals(0, Pages.next(CYCLE, 0, 1, show(null, false)));
+        assertEquals(0, Pages.next(CYCLE, 4, -1, show(null, false)));
     }
 
     @Test
     public void withEverythingEveryPageShows() {
-        for (Page p : CYCLE) assertTrue(p.name(), Pages.has(p, full(), true));
+        for (Page p : CYCLE) assertTrue(p.name(), Pages.has(p, everything()));
     }
 
     @Test
     public void conditionsWithoutAReadingIsSkippedWhenOtherPagesHaveData() {
         Report r = full();
         r.tempF = Double.NaN;
-        assertFalse(Pages.has(Page.CONDITIONS, r, false));
-        assertEquals(1, Pages.next(CYCLE, CYCLE.length - 1, 1, r, false));
+        assertFalse(Pages.has(Page.CONDITIONS, show(r, false)));
+        assertEquals(2, Pages.next(CYCLE, CYCLE.length - 1, 1, show(r, false)));
     }
 
     @Test
     public void theRadarPageFollowsTheRadar() {
         Report r = full();
-        assertFalse(Pages.has(Page.RADAR, r, false));
-        assertEquals(9, Pages.next(CYCLE, 7, 1, r, false));
-        assertEquals(8, Pages.next(CYCLE, 7, 1, r, true));
+        assertFalse(Pages.has(Page.RADAR, show(r, false)));
+        assertEquals(9, Pages.next(CYCLE, 7, 1, show(r, false)));
+        assertEquals(8, Pages.next(CYCLE, 7, 1, show(r, true)));
     }
 
     @Test
     public void quietWeatherSkipsTheAlertPage() {
-        Report r = full();
-        r.alerts.clear();
-        assertFalse(Pages.has(Page.ALERT, r, true));
-        assertEquals(2, Pages.next(CYCLE, 0, 1, r, true));
-        r.regional.add("FLOOD WATCH: THE COAST");
-        assertTrue(Pages.has(Page.ALERT, r, true));
+        Pages.Show s = show(full(), true);
+        assertFalse(Pages.has(Page.ALERT, s));
+        assertEquals(2, Pages.next(CYCLE, 0, 1, s));
+        s.alerts.regional.add("FLOOD WATCH: THE COAST");
+        assertTrue(Pages.has(Page.ALERT, s));
+    }
+
+    @Test
+    public void anAlertShowsWithoutAForecastAndCannotBeTurnedOff() {
+        Pages.Show s = show(null, false);
+        s.alerts.local.add(alert("Tornado Warning"));
+        s.off = java.util.EnumSet.allOf(Page.class);
+        assertTrue(Pages.has(Page.ALERT, s));
+        assertEquals(1, Pages.next(CYCLE, 5, 1, s));
+    }
+
+    @Test
+    public void pagesTurnedOffAreSkipped() {
+        Pages.Show s = everything();
+        s.off.add(Page.LOCAL);
+        s.off.add(Page.IDENT);
+        assertFalse(Pages.has(Page.LOCAL, s));
+        assertFalse(Pages.has(Page.IDENT, s));
+        assertEquals(3, Pages.next(CYCLE, 1, 1, s));
+        assertEquals(10, Pages.next(CYCLE, 8, 1, s));
+    }
+
+    @Test
+    public void withEveryPageOffTheConditionsStay() {
+        Pages.Show s = show(full(), true);
+        s.off = java.util.EnumSet.allOf(Page.class);
+        assertTrue(Pages.has(Page.CONDITIONS, s));
+        assertEquals(0, Pages.next(CYCLE, 4, 1, s));
     }
 
     @Test
     public void extendedAndPlannerNeedADayAfterToday() {
         Report r = full();
         r.periods.remove(2);
-        assertFalse(Pages.has(Page.EXTENDED, r, true));
-        assertFalse(Pages.has(Page.PLANNER, r, true));
-        assertTrue(Pages.has(Page.LOCAL, r, true));
+        assertFalse(Pages.has(Page.EXTENDED, show(r, true)));
+        assertFalse(Pages.has(Page.PLANNER, show(r, true)));
+        assertTrue(Pages.has(Page.LOCAL, show(r, true)));
     }
 
     @Test
@@ -92,10 +140,10 @@ public class PagesTest {
         r.hours.clear();
         r.hours.add(hour(-1));
         r.hours.add(hour(-1));
-        assertTrue(Pages.has(Page.HOURLY, r, true));
-        assertFalse(Pages.has(Page.PRECIP, r, true));
+        assertTrue(Pages.has(Page.HOURLY, show(r, true)));
+        assertFalse(Pages.has(Page.PRECIP, show(r, true)));
         r.hours.remove(1);
-        assertFalse(Pages.has(Page.HOURLY, r, true));
+        assertFalse(Pages.has(Page.HOURLY, show(r, true)));
     }
 
     @Test
@@ -104,41 +152,25 @@ public class PagesTest {
         r.hours.clear();
         r.hours.add(hour(3));
         r.hours.add(hour(15));
-        assertFalse(Pages.has(Page.PRECIP, r, true));
+        assertFalse(Pages.has(Page.PRECIP, show(r, true)));
         r.hours.add(hour(30));
-        assertTrue(Pages.has(Page.PRECIP, r, true));
+        assertTrue(Pages.has(Page.PRECIP, show(r, true)));
     }
 
     @Test
     public void whatToWearNeedsATemperature() {
         Report r = full();
-        assertTrue(Pages.has(Page.WEAR, r, false));
+        assertTrue(Pages.has(Page.WEAR, show(r, false)));
         r.tempF = Double.NaN;
-        assertFalse(Pages.has(Page.WEAR, r, false));
+        assertFalse(Pages.has(Page.WEAR, show(r, false)));
         r.feelsF = 30;
-        assertTrue(Pages.has(Page.WEAR, r, false));
+        assertTrue(Pages.has(Page.WEAR, show(r, false)));
     }
 
     @Test
     public void theIdentIsSkippedWhenNoPageHasData() {
-        assertFalse(Pages.has(Page.IDENT, null, false));
-        assertTrue(Pages.has(Page.IDENT, null, true));
-    }
-
-    @Test
-    public void oldAlertsAreDroppedAndMarkedUnknown() {
-        Report r = full();
-        r.regional.add("FLOOD WATCH: THE COAST");
-        r.alertHeadline = "Wind Advisory issued";
-        assertSame(r, Pages.expire(r, Pages.ALERTS_MAX_MS));
-        assertFalse(r.alertsStale);
-        assertSame(r, Pages.expire(r, Pages.ALERTS_MAX_MS + 1));
-        assertTrue(r.alerts.isEmpty());
-        assertTrue(r.regional.isEmpty());
-        assertEquals("", r.alertHeadline);
-        assertTrue(r.alertsStale);
-        assertFalse(Pages.has(Page.ALERT, r, true));
-        assertTrue(Pages.has(Page.LOCAL, r, true));
+        assertFalse(Pages.has(Page.IDENT, show(null, false)));
+        assertTrue(Pages.has(Page.IDENT, show(null, true)));
     }
 
     @Test

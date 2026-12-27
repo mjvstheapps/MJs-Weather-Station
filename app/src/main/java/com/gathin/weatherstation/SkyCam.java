@@ -47,6 +47,8 @@ final class SkyCam {
     private long boltSeed;
     private double lat = Double.NaN, lon = Double.NaN;
     private String label = "", reading = "";
+    private TimeZone zone = TimeZone.getDefault();
+    private boolean fireworks;
 
     SkyCam() {
         Random r = new Random(1994);
@@ -191,6 +193,13 @@ final class SkyCam {
         return 0.79f - 0.17f * (float) Math.exp(-d * d);
     }
 
+    /** The place's time zone, and whether tonight calls for fireworks. */
+    void show(TimeZone zone, boolean fireworks) {
+        this.zone = zone;
+        this.fireworks = fireworks;
+        if (!cal.getTimeZone().equals(zone)) cal.setTimeZone(zone);
+    }
+
     /** The place, for the sun's path and the moon, and the name and temperature for the camcorder stamp. */
     void place(double lat, double lon, String label, String reading) {
         this.lat = lat;
@@ -226,7 +235,7 @@ final class SkyCam {
         int month = cal.get(Calendar.MONTH);
         boolean clearish = sky == Report.Sky.CLEAR || sky == Report.Sky.PARTLY;
         long now = cal.getTimeInMillis();
-        double[] sp = sunPath(lat, lon, now, TimeZone.getDefault());
+        double[] sp = sunPath(lat, lon, now, zone);
         // Golden hour while the sun is low (by the clock when the place is not known), a blue-violet dusk after dark.
         boolean golden = day && clearish && (sp != null ? sp[1] < 12 : hour < 9 || hour >= 16);
         boolean dusk = !day && clearish && (hour >= 17 && hour < 20 || hour >= 5 && hour < 7);
@@ -277,6 +286,8 @@ final class SkyCam {
         boolean wet = sky == Report.Sky.RAIN || sky == Report.Sky.STORM || sky == Report.Sky.SNOW;
         if (day && !wet && sky != Report.Sky.FOG) birds(c, x0, y0, w, h, t);
         if (!wet) plane(c, x0, y0, w, h, t, day, clearish);
+
+        if (fireworks && !day && !wet && sky != Report.Sky.FOG) fireworks(c, x0, y0, w, h, t);
 
         // Mountains: each ridge further back is paler and bluer, as in haze.
         boolean snowy = sky == Report.Sky.SNOW;
@@ -391,6 +402,39 @@ final class SkyCam {
     }
 
     /** The northern lights on a cold clear night: a few green-teal curtains that ripple slowly in the upper sky. */
+    private static final int[] SPARKS = {0xFFFF5A5A, 0xFFFFE27A, 0xFF7ACBFF, 0xFFFF8AE0, 0xFF8CFFB0, 0xFFFFFFFF};
+
+    /** Holiday fireworks: three shells on their own clocks, each climbing, bursting and drooping as it fades. */
+    private void fireworks(Canvas c, float x0, float y0, float w, float h, float t) {
+        for (int s = 0; s < 3; s++) {
+            float period = 3.1f + s * 0.7f, at = (t + s * 1.3f) % period;
+            Random r = new Random((long) ((t + s * 1.3f) / period) * 7919 + s * 131);
+            float bx = x0 + w * (0.12f + r.nextFloat() * 0.76f), by = y0 + h * (0.12f + r.nextFloat() * 0.24f);
+            int col = SPARKS[r.nextInt(SPARKS.length)];
+            line.setShader(null);
+            if (at < 0.7f) {
+                float k = at / 0.7f, y = y0 + h * 0.75f + (by - y0 - h * 0.75f) * k;
+                line.setColor(0xB0FFE8C0);
+                line.setStrokeWidth(h * 0.006f);
+                c.drawLine(bx, y, bx, y + h * 0.05f * (1 - k * 0.6f), line);
+                continue;
+            }
+            float k = (at - 0.7f) / 1.6f;
+            if (k > 1) continue;
+            float reach = h * (0.16f + r.nextFloat() * 0.07f) * (1 - (1 - k) * (1 - k) * (1 - k));
+            int alpha = (int) (255 * (1 - k * k));
+            line.setColor((alpha << 24) | (col & 0xFFFFFF));
+            line.setStrokeWidth(h * 0.008f * (1 - k * 0.5f));
+            for (int i = 0; i < 22; i++) {
+                double a = i * Math.PI * 2 / 22 + s;
+                float ring = i % 2 == 0 ? 1 : 0.62f, dx = (float) Math.cos(a) * ring, dy = (float) Math.sin(a) * ring;
+                float drop = h * 0.07f * k * k;
+                c.drawLine(bx + dx * reach * 0.78f, by + dy * reach * 0.78f + drop * 0.7f, bx + dx * reach,
+                        by + dy * reach + drop, line);
+            }
+        }
+    }
+
     private void aurora(Canvas c, float x0, float y0, float w, float h, float t) {
         for (int b = 0; b < 3; b++) {
             float baseY = y0 + h * (0.08f + b * 0.05f);
