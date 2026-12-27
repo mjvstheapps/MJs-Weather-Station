@@ -134,7 +134,8 @@ along the bottom of the page gives the four bands.
 The weather is read every 10 minutes and the radar every 5. The alerts are those for the place itself, plus any
 alert in the state that names its city. Against burn-in, the picture drifts a few pixels now and then.
 
-Package `com.gathin.weatherstation`. On cleanyourtv's Home it is also a module card, **Weather Station**: OK opens
+Package `com.gathin.weatherstation`. It runs on its own on any Android TV or Google TV. On the cleanyourtv
+launcher's Home it is also a module card, **Weather Station**: OK opens
 it full screen.
 
 ![MJ's Weather Station on an onn 4K Pro: current conditions beside the sky cam, the city pixelated](screenshot.jpg)
@@ -144,14 +145,28 @@ TEMPORARILY UNAVAILABLE".
 
 ## Install
 
-You need JDK 17 and Android SDK 34, the same as for the launcher. Keep this folder inside the repository, because
-the small `gradlew` scripts use the launcher's pinned Gradle.
+Download `MJs-Weather-Station.apk` from the
+[Releases page](https://github.com/mjvstheapps/MJs-Weather-Station/releases) and install it over ADB, with your TV's
+own address in place of `192.168.1.50`:
 
 ```sh
-cd addons/weather-station
-./gradlew --no-daemon assembleRelease
-adb -s 192.168.1.50:5555 install -r app/build/outputs/apk/release/app-release.apk
+adb connect 192.168.1.50:5555
+adb -s 192.168.1.50:5555 install -r MJs-Weather-Station.apk
 ```
+
+## Build it yourself
+
+You need JDK 17 and Android SDK 34.
+
+```sh
+git clone https://github.com/mjvstheapps/MJs-Weather-Station.git
+cd MJs-Weather-Station
+./gradlew --no-daemon assembleRelease
+```
+
+On Windows, run `gradlew.bat` instead of `./gradlew`. The APK is written to
+`app/build/outputs/apk/release/app-release.apk`. It is signed with your computer's debug key, so an APK built on a
+different computer will not install over this one without uninstalling first.
 
 ## Make it the screensaver
 
@@ -161,9 +176,9 @@ adb -s 192.168.1.50:5555 shell settings put secure screensaver_enabled 1
 adb -s 192.168.1.50:5555 shell settings put system screen_off_timeout 1200000
 ```
 
-The last line starts the screensaver after 20 minutes without a key press; the number is milliseconds. If your
-theme sets `home_idle_clock_minutes`, the launcher's own clock comes on first from Home. Set it to 0 to get the
-station instead.
+The last line starts the screensaver after 20 minutes without a key press; the number is milliseconds. If you
+use the cleanyourtv launcher and your theme sets `home_idle_clock_minutes`, the launcher's own clock comes on first
+from Home. Set it to 0 to get the station instead.
 
 To see the screensaver at once, run `adb shell am start -n com.android.systemui/.Somnambulator`.
 
@@ -227,3 +242,7 @@ onn. Streaming Device 4K pro, Google TV 12. Tested:
 - the music and the announcer.
 
 The NWS parsing and the unit and UV helpers have JVM unit tests (`./gradlew testReleaseUnitTest`).
+
+## Credits
+
+MJ's Weather Station began as an add-on for cleanyourtv, which is under the MIT License. See [LICENSE](LICENSE).
