@@ -168,6 +168,9 @@ On Windows, run `gradlew.bat` instead of `./gradlew`. The APK is written to
 `app/build/outputs/apk/release/app-release.apk`. It is signed with your computer's debug key, so an APK built on a
 different computer will not install over this one without uninstalling first.
 
+GitHub also builds the app on every push to `main`. When `versionName` in `app/build.gradle` is new, it publishes the
+APK as a release.
+
 ## Make it the screensaver
 
 ```sh
